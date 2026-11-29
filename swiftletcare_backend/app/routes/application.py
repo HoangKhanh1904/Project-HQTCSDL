@@ -409,6 +409,22 @@ def dashboard():
     return ok({"source": "SQL_SERVER", "zones": zones})
 
 
+@bp.get("/api/audit/cursor")
+@login_required
+def audit_cursor():
+    house_id = query_id("house_id")
+    if house_id is not None:
+        require_house_access(house_id)
+    raw = rows_proc(
+        "sp_AuditZoneSensorsWithCursor",
+        {
+            "HouseId": house_id,
+            "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
+        },
+    )
+    return ok({"source": "T-SQL_CURSOR", "results": raw, "total": len(raw)})
+
+
 @bp.get("/api/metrics")
 @login_required
 def metrics():

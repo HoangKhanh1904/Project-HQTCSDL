@@ -679,23 +679,220 @@ def test_29(c):
             'QA29 device search must return only the B sensor: ' + str(devs))
 
 
+def test_30(c):
+    # P7 DB03: SP CURSOR kiem toan cam bien theo khu (sp_AuditZoneSensorsWithCursor).
+    f = fixture(c)
+    user_b = insert_id(c, """INSERT dbo.Users(UserName,PasswordHash,FullName,Role)
+        OUTPUT inserted.UserID VALUES (?,N'TEST_ONLY',N'QA manager B','STAFF')""", "qa_" + uuid.uuid4().hex)
+    house_b = insert_id(c, """INSERT dbo.SwiftletHouses(HouseName,ManagerId)
+        OUTPUT inserted.HouseId VALUES (N'QA house B',?)""", user_b)
+    zone_b = insert_id(c, """INSERT dbo.Zones(HouseId,ZoneName)
+        OUTPUT inserted.ZoneId VALUES (?,N'QA zone B')""", house_b)
+    c.execute("""INSERT dbo.EnvironmentThresholds
+        (ZoneId,MinTemperature,MaxTemperature,MinHumidity,MaxHumidity)
+        VALUES (?,25,33,65,95)""", zone_b)
+    dev_b = insert_id(c, """INSERT dbo.Devices(ZoneId,DeviceName,DeviceType)
+        OUTPUT inserted.DeviceId VALUES (?,N'QA sensor B','SENSOR')""", zone_b)
+
+    def audit(house=None, manager=None):
+        return rows(c, "EXEC dbo.sp_AuditZoneSensorsWithCursor @HouseId=?,@ManagerId=?",
+                    house, manager)
+
+    # (a) Khu A: 1 so do trong nguong -> 1 dong NORMAL, khong co alert.
+    c.execute('INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,RecordeAt) VALUES (?,?,80,?)', f['device'], 28, '2026-01-15T09:00:00')
+    rows_a = audit(f['house'], None)
+    require(len(rows_a) == 1 and rows_a[0]['ZoneId'] == f['zone']
+            and rows_a[0]['AuditStatus'] == 'NORMAL',
+            'QA30 zone A in range must be NORMAL: ' + str(rows_a))
+    require(len(rows(c, "SELECT AlertId FROM dbo.Alerts WHERE ZoneId=?", f['zone'])) == 0,
+            'QA30 zone A must have no alert')
+
+    # (b) Khu B: so do vuot nhiet 40C -> 1 dong WARNING + 1 alert HIGH_TEMP PENDING.
+    c.execute('INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,RecordeAt) VALUES (?,?,80,?)', dev_b, 40, '2026-01-15T09:00:00')
+    rows_b = audit(house_b, None)
+    require(len(rows_b) == 1 and rows_b[0]['ZoneId'] == zone_b
+            and rows_b[0]['AuditStatus'] == 'WARNING',
+            'QA30 zone B breach must be WARNING: ' + str(rows_b))
+    alerts = rows(c, "SELECT AlertId,AlertType,Status FROM dbo.Alerts WHERE ZoneId=?", zone_b)
+    require(len(alerts) == 1 and alerts[0]['AlertType'] == 'HIGH_TEMP'
+            and alerts[0]['Status'] == 'PENDING',
+            'QA30 breach must create one HIGH_TEMP PENDING alert: ' + str(alerts))
+
+    # (c) Chay lai -> khong tao alert trung (dedup PENDING).
+    audit(house_b, None)
+    require(len(rows(c, "SELECT AlertId FROM dbo.Alerts WHERE ZoneId=?", zone_b)) == 1,
+            'QA30 cursor must not duplicate the PENDING alert on re-run')
+
+    # (d) Alert da ACKNOWLEDGED -> chay lai van khong tao moi (dedup nhu sp_InsertSensorReading).
+    c.execute("UPDATE dbo.Alerts SET Status='ACKNOWLEDGED' WHERE ZoneId=?", zone_b)
+    audit(house_b, None)
+    require(len(rows(c, "SELECT AlertId FROM dbo.Alerts WHERE ZoneId=?", zone_b)) == 1,
+            'QA30 cursor must not duplicate the ACKNOWLEDGED alert on re-run')
+
+    # (e) Khu khong co so do -> NO_DATA.
+    zone_c = insert_id(c, """INSERT dbo.Zones(HouseId,ZoneName)
+        OUTPUT inserted.ZoneId VALUES (?,N'QA zone no data')""", f['house'])
+    c.execute("""INSERT dbo.EnvironmentThresholds
+        (ZoneId,MinTemperature,MaxTemperature,MinHumidity,MaxHumidity)
+        VALUES (?,25,33,65,95)""", zone_c)
+    rows_a2 = audit(f['house'], None)
+    by_zone = {r['ZoneId']: r for r in rows_a2}
+    require(len(rows_a2) == 2 and by_zone[f['zone']]['AuditStatus'] == 'NORMAL'
+            and by_zone[zone_c]['AuditStatus'] == 'NO_DATA',
+            'QA30 house A must return NORMAL + NO_DATA rows: ' + str(rows_a2))
+
+    # (f) Phan quyen theo ManagerId: B chi thay khu B, A chi thay cac khu nha A.
+    rows_mgr_b = audit(None, user_b)
+    require({r['ZoneId'] for r in rows_mgr_b} == {zone_b},
+            'QA30 @ManagerId=B must return only house B zones: ' + str(rows_mgr_b))
+    rows_mgr_a = audit(None, f['user'])
+    require({r['ZoneId'] for r in rows_mgr_a} == {f['zone'], zone_c},
+            'QA30 @ManagerId=A must return only house A zones: ' + str(rows_mgr_a))
+
+
+def test_31(c):
+    # P7 DB07: VIEW so do moi nhat theo khu + TRIGGER bao ve lich su canh bao.
+    f = fixture(c)
+    # (a) View: khu chua co so do -> 1 dong, cac cot so do NULL.
+    v = rows(c, "SELECT * FROM dbo.vw_ZoneLatestReading WHERE ZoneId=?", f['zone'])
+    require(len(v) == 1 and v[0]['ZoneName'] == 'QA isolated zone'
+            and v[0]['ReadingId'] is None and v[0]['Temperature'] is None,
+            'QA31 view must return the zone with NULL reading: ' + str(v))
+    # (b) 2 so do -> view tra so do moi nhat (RecordeAt DESC, ReadingId DESC).
+    c.execute('INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,RecordeAt) VALUES (?,?,80,?)', f['device'], 28, '2026-01-15T09:00:00')
+    c.execute('INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,RecordeAt) VALUES (?,?,80,?)', f['device'], 30, '2026-01-15T10:00:00')
+    v = rows(c, "SELECT * FROM dbo.vw_ZoneLatestReading WHERE ZoneId=?", f['zone'])
+    require(len(v) == 1 and v[0]['Temperature'] == 30,
+            'QA31 view must return the latest reading (30C): ' + str(v))
+    # (c) Trigger: DELETE FROM dbo.Alerts phai loi 50001, dong van con.
+    # Luu y: trigger chay voi XACT_ABORT ON mac dinh nen THROW se lam
+    # transaction hien tai doomed (XACT_STATE=-1) va mat du lieu chua commit;
+    # vi vay phan nay chay tren connection rieng (autocommit) voi du lieu
+    # da commit, de kiem tra duoc dong van con sau khi DELETE bi chan.
+    conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
+    f2 = None
+    reading2 = None
+    alert2 = None
+    try:
+        cur2 = conn2.cursor()
+        f2 = fixture(cur2)
+        reading2 = insert_id(cur2, """INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,RecordeAt)
+            OUTPUT inserted.ReadingId VALUES (?,?,80,'2026-01-15T09:00:00')""", f2['device'], 28)
+        alert2 = insert_id(cur2, """INSERT dbo.Alerts(ZoneId,ReadingId,AlertType,Message,Status)
+            OUTPUT inserted.AlertId VALUES (?,?,N'HIGH_TEMP',N'QA trigger test',N'PENDING')""", f2['zone'], reading2)
+        threw = False
+        err_text = ''
+        try:
+            cur2.execute("DELETE FROM dbo.Alerts WHERE AlertId=?", alert2)
+        except Exception as exc:
+            threw = True
+            err_text = str(exc)
+        require(threw and '50001' in err_text,
+                'QA31 DELETE FROM dbo.Alerts must fail with error 50001 (trg_Alerts_BlockDelete): ' + err_text)
+        left = rows(cur2, "SELECT AlertId FROM dbo.Alerts WHERE AlertId=?", alert2)
+        require(len(left) == 1, 'QA31 alert must still exist after blocked DELETE')
+    finally:
+        # Don dep: chi xoa duoc alert khi trigger tam tat; bat lai trigger
+        # trong moi truong hop (best-effort, khong lam sai ket qua test).
+        try:
+            cur2 = conn2.cursor()
+            cur2.execute("DISABLE TRIGGER dbo.trg_Alerts_BlockDelete ON dbo.Alerts;")
+            try:
+                if alert2 is not None:
+                    cur2.execute("DELETE FROM dbo.Alerts WHERE AlertId=?", alert2)
+                if reading2 is not None:
+                    cur2.execute("DELETE FROM dbo.SensorReadings WHERE ReadingId=?", reading2)
+                if f2 is not None:
+                    cur2.execute("DELETE FROM dbo.Devices WHERE DeviceId=?", f2['device'])
+                    cur2.execute("DELETE FROM dbo.Zones WHERE ZoneId=?", f2['zone'])
+                    cur2.execute("DELETE FROM dbo.SwiftletHouses WHERE HouseId=?", f2['house'])
+                    cur2.execute("DELETE FROM dbo.Users WHERE UserID=?", f2['user'])
+            except Exception:
+                pass
+            try:
+                cur2.execute("ENABLE TRIGGER dbo.trg_Alerts_BlockDelete ON dbo.Alerts;")
+            except Exception:
+                pass
+        except Exception:
+            pass
+        finally:
+            conn2.close()
+
+
+def test_32(c):
+    # P7 DB05: demo Deadlock — tu deploy setup.sql + 05_deadlock.sql tren
+    # connection rieng (autocommit) vi SP deadlock yeu cau @@TRANCOUNT=0,
+    # chay T1/T2 solo @Fix=1, roi don sach. Deadlock that (loi 1205) can 2
+    # session nen la QA33 MANUAL.
+    root = Path(__file__).resolve().parents[1]
+
+    def run_noresult(cur, sql, *args):
+        # sp_Fixture RESET/CLEANUP chi DELETE/INSERT, khong tra result set:
+        # rows() doi cursor.description nen se loi TypeError 'NoneType'.
+        cur.execute(sql, *args)
+        while True:
+            if cur.description:
+                cur.fetchall()
+            if not cur.nextset():
+                break
+
+    conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
+    try:
+        cur2 = conn2.cursor()
+        for name in ('database/isolation_demos/setup.sql',
+                     'database/isolation_demos/05_deadlock.sql'):
+            text2 = (root / name).read_text(encoding='utf-8-sig')
+            text2 = re.sub(r'(?im)^\s*USE\s+(?:\[SwiftletCare\]|SwiftletCare)\s*;\s*$', '', text2)
+            for chunk in re.split(r'(?im)^\s*GO\s*(?:--[^\n]*)?$', text2):
+                if chunk.strip():
+                    cur2.execute(chunk)
+                    while True:
+                        if cur2.description:
+                            cur2.fetchall()
+                        if not cur2.nextset():
+                            break
+        tag = 'qa_dl_' + uuid.uuid4().hex[:16]
+        run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='RESET'", tag)
+        r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
+        require(r1['Result'] == 'T1_SUCCESS',
+                'QA32 deadlock T1 solo @Fix=1 must succeed: ' + str(r1))
+        r2 = one(cur2, "EXEC sc_isolation.sp_deadlock_T2 @RunTag=?,@Fix=1", tag)
+        require(r2['Result'] == 'T2_SUCCESS',
+                'QA32 deadlock T2 solo @Fix=1 must succeed: ' + str(r2))
+        run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='CLEANUP'", tag)
+    finally:
+        try:
+            cur2 = conn2.cursor()
+            for sql in (
+                "DROP PROCEDURE IF EXISTS sc_isolation.sp_deadlock_T1;",
+                "DROP PROCEDURE IF EXISTS sc_isolation.sp_deadlock_T2;",
+                "DROP PROCEDURE IF EXISTS sc_isolation.sp_Fixture;",
+                "DROP TABLE IF EXISTS sc_isolation.TaiKhoan;",
+                "DROP SCHEMA IF EXISTS sc_isolation;",
+            ):
+                cur2.execute(sql)
+        finally:
+            conn2.close()
+
+
 AUTOMATED={
     1:test_01,2:test_02,3:test_03,4:test_04,5:test_05,6:test_06,
     7:test_07,8:test_08,9:test_09,10:test_10,11:test_11,12:test_12,
     13:test_13,14:test_14,15:test_15,16:test_16,17:test_17,18:test_18,
     19:test_19,
-    23:test_23,25:test_25,26:test_26,27:test_27,28:test_28,29:test_29,
+    23:test_23,25:test_25,26:test_26,27:test_27,28:test_28,29:test_29,30:test_30,31:test_31,32:test_32,
 }
 MANUAL={
     20:'Use separate STAFF/ADMIN/Ingest logins; never simulate permissions with an admin connection',
     21:'Two simultaneous SQL sessions must race to ACK a committed QA incident',
     22:'Two independent sessions must demonstrate stale RowVer (CONCURRENCY_CONFLICT)',
     24:'Requires live simulator -> API -> database -> UI and screenshots/HTTP outcomes',
+    33:'Two SSMS sessions run sp_deadlock_T1/T2 with @Fix=0 (one session gets error 1205), then @Fix=1 (both succeed); see database/isolation_demos/05_deadlock.sql',
 }
 
 
 def main():
-    p=argparse.ArgumentParser(description='TV4 SQL QA (25 automated + 4 NOT TESTED/manual)')
+    p=argparse.ArgumentParser(description='TV4 SQL QA (28 automated + 5 NOT TESTED/manual)')
     p.add_argument('--strict',action='store_true',help='non-zero if any NOT TESTED')
     args=p.parse_args()
     connection_string=os.getenv('QA_CONN_STR')
@@ -717,7 +914,7 @@ def main():
     except Exception as e:
         print('PREFLIGHT FAIL:',type(e).__name__,e,file=sys.stderr)
         return 2
-    for number in range(1,30):
+    for number in range(1,34):
         name=f'QA{number:02d}'
         if number in MANUAL:
             summary['NOT TESTED']+=1

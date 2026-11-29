@@ -36,6 +36,8 @@ SOURCE_FILES=[
     'database/procedures/sp_get_zone_dashboard.sql',
     'database/procedures/sp_get_environment_metrics.sql',
     'database/procedures/sp_get_house_overview.sql',
+    'database/procedures/sp_audit_zone_sensors.sql',
+    'database/p7_view_trigger.sql',
 ]
 
 
