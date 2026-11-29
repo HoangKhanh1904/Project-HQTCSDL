@@ -1099,6 +1099,12 @@
         // Làm tròn lên giây tiếp theo để mốc "đến" nằm sau thời điểm hiện tại.
         d.setMilliseconds(0);
         d.setSeconds(d.getSeconds() + 1);
+        // Nếu làm mới trong cùng giây với lần tải đầu, mốc làm tròn sẽ bằng
+        // mốc cũ — cộng thêm 1 giây để mốc "đến" mới luôn lớn hơn mốc cũ.
+        const prev = to.value ? new Date(to.value) : null;
+        if (prev && d.getTime() <= prev.getTime()) {
+          d.setTime(prev.getTime() + 1000);
+        }
         to.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
           .slice(0, 19);
