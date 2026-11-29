@@ -30,13 +30,13 @@ def main():
                 "UPDATE dbo.Users SET PasswordHash = ?, Role = ?, IsActive = 1 WHERE UserName = ?",
                 [generate_password_hash(password), args.role, args.username],
             )
-            print(f"Đã cập nhật mật khẩu cho tài khoản '{args.username}' (Role: {args.role}).")
+            print(f"Đã cập nhật mật khẩu thành công cho tài khoản '{args.username}' (Role: {args.role}).")
         else:
             db.query(
                 "INSERT dbo.Users(UserName,PasswordHash,FullName,Role) VALUES (?,?,?,?)",
                 [args.username, generate_password_hash(password), args.username, args.role],
             )
-            print(f"Đã tạo tài khoản ứng dụng '{args.username}' (Role: {args.role}).")
+            print(f"Đã tạo tài khoản ứng dụng mới '{args.username}' (Role: {args.role}).")
 
 
 if __name__ == "__main__":
