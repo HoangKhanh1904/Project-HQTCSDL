@@ -385,7 +385,7 @@ Truy cập `http://127.0.0.1:5000`.
 | Thành viên | Nhiệm vụ | % | Stage | Bằng chứng |
 | --- | --- | --- | --- | --- |
 | TV1 — Nguyễn Hoàng Khánh (@HoangKhanh1904) | Database Lead (DB01–DB07) | 95% | PARTIAL | 22 commit hữu ích (+20.894/−632); database hoàn chỉnh, hệ thống SwiftletCare (2385fb0); chỉ còn demo tay QA33 |
-| TV2 — Hưng Thịnh (@DariusFoxHighTech) | Backend Lead (Flask) | 60% | FAIL | 5 commit hữu ích (+820/−820, net 0); toàn bộ backend đã tự xóa (4a7dc11), TV1 viết lại ở 2385fb0 |
+| TV2 — Hưng Thịnh (@DariusFoxHighTech) | Backend Lead (Flask) | 60% | PARTIAL | 5 commit hữu ích (+820/−820, net 0); toàn bộ backend đã tự xóa (4a7dc11), TV1 viết lại ở 2385fb0 |
 | TV3 — Trần An (@antrn789) | Frontend Lead | 80% | PARTIAL | 1 commit hữu ích (+1.628/−0); frontend đã làm xong (6 file, a369d5c), TV1 lấy code viết tiếp thành SPA (693846d) |
 | TV4 — Thanh Nhân (@nhanzza) | Analytics & QA | 60% | PARTIAL | 4 commit hữu ích (+5.491/−2.325); bộ QA + analytics còn (PR #12, cbb3a38); QA đã chạy 29/11: PASS=28 FAIL=0 |
 
@@ -393,4 +393,4 @@ Truy cập `http://127.0.0.1:5000`.
 - Hoàn thành một phần: TV1 (95%), TV3 (80%), TV4 (60%).
 - Chưa hoàn thành (0%): TV2.
 
-*% tính theo mức độ hoàn thành nhiệm vụ được giao (nhiệm vụ còn hoàn thành trong app hiện tại). TV1 95% (đủ 7 yêu cầu DB, chỉ còn demo tay QA33); TV2 0% (backend đã tự xóa, TV1 viết lại); TV3 80% (frontend đã làm xong, TV1 lấy code viết tiếp thành SPA — việc viết lại là quyết định kiến trúc của TV1, không phải lỗi của TV3); TV4 60% (bộ QA + analytics còn, nhưng QA02/QA04 chủ yếu TV1 làm, CI chưa xong). Phần TV1 làm thêm (P1–P7, viết lại backend/frontend, mở rộng QA) không tính cho ai, kể cả TV1.*
+*% tính theo mức độ hoàn thành nhiệm vụ được giao (nhiệm vụ còn hoàn thành trong app hiện tại). TV1 95% (đủ 7 yêu cầu DB, chỉ còn demo tay QA33); TV2 60% — đã viết khung backend (~820 dòng, PR #4, 31/10) rồi tự xóa nhầm thư mục (4a7dc11, 02/11); khung sườn vẫn còn trên nhánh Python-FL, nhưng không còn trong app; TV3 80% (frontend đã làm xong, TV1 lấy code viết tiếp thành SPA — việc viết lại là quyết định kiến trúc của TV1, không phải lỗi của TV3); TV4 60% (bộ QA + analytics còn, nhưng QA02/QA04 chủ yếu TV1 làm, CI chưa xong). Phần TV1 làm thêm (P1–P7, viết lại backend/frontend, mở rộng QA) không tính cho ai, kể cả TV1.*
