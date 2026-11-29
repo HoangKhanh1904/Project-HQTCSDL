@@ -14,7 +14,7 @@ pytestmark = pytest.mark.integration
 
 
 def run_script(conn, path, database):
-    assert re.fullmatch(r"SwiftletCare_AppTest_[a-f0-9]+", database)
+    assert re.fullmatch(r"SwiftletCare_AppTest_[a-f0-9]+_Test", database)
     sql = (
         (ROOT / path)
         .read_text(encoding="utf-8-sig")
@@ -35,7 +35,7 @@ def test_analytics_and_sql_qa_on_real_server(sql, test_config):
 
 
 def test_upgrade_legacy_twice_preserves_data_and_fifth_output(sql, test_config):
-    name = "SwiftletCare_AppTest_" + uuid.uuid4().hex[:12]
+    name = "SwiftletCare_AppTest_" + uuid.uuid4().hex[:12] + "_Test"
     execute(sql, f"CREATE DATABASE [{name}]")
     paths = ["create_tables.sql", "alter_table.sql", "runtime_migration.sql"]
     try:
@@ -91,7 +91,7 @@ def test_upgrade_legacy_twice_preserves_data_and_fifth_output(sql, test_config):
 
 
 def test_backup_restore_and_read_procedure(sql, test_config):
-    name = "SwiftletCare_AppTest_" + uuid.uuid4().hex[:12]
+    name = "SwiftletCare_AppTest_" + uuid.uuid4().hex[:12] + "_Test"
     original = test_config["database"]
     backup = "/var/opt/mssql/data/" + name + ".bak"
     before = sql.execute("SELECT COUNT_BIG(*) FROM dbo.SensorReadings").fetchval()

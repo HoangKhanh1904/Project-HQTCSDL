@@ -292,7 +292,9 @@ def test_browser_threshold_events_control_and_error_state(
 ):
     f = fixture_data
     p = reading(f, temperature=35)
-    assert ingest(server, test_config, "readings", p).status_code == 201
+    created = ingest(server, test_config, "readings", p)
+    assert created.status_code == 201
+    reading_id = created.json()["data"]["ReadingId"]
     event = {
         "house_id": f["house"],
         "zone_id": f["zone"],
@@ -309,6 +311,14 @@ def test_browser_threshold_events_control_and_error_state(
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        # "Áp dụng AUTO" hỏi mã số đo qua prompt: trả lời bằng số đo vừa ingest
+        # để AUTO chạy và tạo nhật ký TURN_ON (test cần 2 dòng lịch sử).
+        page.on(
+            "dialog",
+            lambda dialog: dialog.accept(str(reading_id))
+            if dialog.type == "prompt"
+            else dialog.dismiss(),
+        )
 
         def row(identifier):
             return page.locator("#tableBody tr").filter(
@@ -353,7 +363,7 @@ def test_browser_threshold_events_control_and_error_state(
             # Fault-state UI test deliberately intercepts only a failed response.
             # Successful E2E paths above always use real SQL/HTTP.
             page.route(
-                "**/api/dashboard/zones",
+                "**/api/dashboard/zones*",
                 lambda route: route.fulfill(
                     status=503,
                     content_type="application/json",

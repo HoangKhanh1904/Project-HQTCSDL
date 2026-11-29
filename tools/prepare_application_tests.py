@@ -38,7 +38,7 @@ def execute(conn, sql, params=()):
 
 
 def deploy(conn, database, upgrade=True):
-    assert re.fullmatch(r"SwiftletCare_AppTest_[a-f0-9]+", database)
+    assert re.fullmatch(r"SwiftletCare_AppTest_[a-f0-9]+_Test", database)
     files = (
         baseline.DEPLOY_FILES
         if upgrade
@@ -140,7 +140,7 @@ def main():
             time.sleep(1)
     else:
         raise RuntimeError("Dedicated SQL Server did not become ready: " + container)
-    database = "SwiftletCare_AppTest_" + tag
+    database = "SwiftletCare_AppTest_" + tag + "_Test"
     execute(conn, f"CREATE DATABASE [{database}]")
     deploy(conn, database)
     execute(conn, f"USE [{database}]")

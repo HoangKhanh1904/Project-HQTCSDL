@@ -11,6 +11,7 @@
     sensors: "Dữ liệu cảm biến",
     alerts: "Cảnh báo",
     birds: "Lượt chim ra / vào",
+    analytics: "Báo cáo tương quan",
     events: "Sự kiện mô phỏng",
     controls: "Điều khiển mô phỏng",
   };
@@ -22,8 +23,13 @@
         ["HouseId", "Mã"],
         ["HouseName", "Nhà yến"],
         ["Address", "Địa chỉ"],
-        ["ManagerId", "Quản lý"],
+        ["ManagerName", "Quản lý"],
         ["Status", "Trạng thái"],
+        ["ZoneCount", "Số khu vực"],
+        ["DeviceCount", "Số thiết bị"],
+        ["OpenAlertCount", "Cảnh báo đang mở"],
+        ["WarningZoneCount", "Khu vực vượt ngưỡng"],
+        ["OverallStatus", "Tổng quan"],
       ],
     },
     areas: {
@@ -57,14 +63,18 @@
     editing = null,
     selectedZone = null,
     rowVersion = null,
-    busy = false,
-    reloadPending = false,
-    defaultSensorPeriod = true;
+    historyDeviceId = null,
+    busy = false;
   let houses = [],
     zones = [],
     devices = [],
     managers = [];
   const size = 50;
+  // Debounce o tim kiem: go tiep thi huy hen cu, chi goi load() sau 300ms.
+  let searchTimer = null;
+  // Người dùng đã tự sửa mốc "đến" (thay vì dùng mặc định) thì Làm mới
+  // không được ghi đè khoảng thời gian họ đã chọn.
+  let toEdited = false;
   function message(text, error = false) {
     $("message").textContent = text;
     $("message").classList.toggle("error", error);
@@ -131,16 +141,12 @@
     NEW: "Mới",
     AUTO: "Tự động",
     MANUAL: "Thủ công",
-    TURN_ON: "Bật",
-    TURN_OFF: "Tắt",
     SIMULATED: "Mô phỏng",
-    SUCCESS: "Thành công",
-    FAILED: "Thất bại",
   };
   function value(v, key = "") {
     if (v === null || v === undefined) return "Chưa có dữ liệu";
     if (typeof v === "boolean") return v ? "Bật" : "Tắt";
-    if (/At$|updated|RecordedAt/.test(key))
+    if (/At$|Date$|updated|RecordedAt/.test(key))
       return new Date(v).toLocaleString("vi-VN");
     return labels[v] || String(v);
   }
@@ -235,8 +241,26 @@
       submit.disabled = true;
       try {
         const data = Object.fromEntries(new FormData(form));
+        data.name = (data.name || "").trim();
+        if (!data.name) {
+          message("Tên không được để trống.", true);
+          return;
+        }
         for (const key of ["manager_id", "house_id", "zone_id"])
           if (key in data) data[key] = Number(data[key]);
+        const pickMessage = {
+          manager_id: "Chọn người quản lý.",
+          house_id: "Chọn nhà yến.",
+          zone_id: "Chọn khu vực.",
+        };
+        for (const [key, msg] of Object.entries(pickMessage))
+          if (
+            key in data &&
+            (!Number.isInteger(data[key]) || data[key] <= 0)
+          ) {
+            message(msg, true);
+            return;
+          }
         await api(
           `/${page}${editing ? "/" + editing : ""}`,
           editing ? "PUT" : "POST",
@@ -289,18 +313,15 @@
           ...(page === "devices" ? [["MAINTENANCE", "Bảo trì"]] : []),
         ],
       });
-      if (page !== "farms")
-        field(filters, page === "areas" ? "house_id" : "zone_id", page === "areas" ? "Lọc nhà yến" : "Lọc khu vực", {
-          choices: [["", "Tất cả"], ...selectChoices(page === "areas" ? houses : zones, page === "areas" ? "HouseId" : "ZoneId", page === "areas" ? "HouseName" : "ZoneName")],
-        });
-      if (page === "devices")
-        field(filters, "device_type", "Lọc loại thiết bị", { choices: [["", "Tất cả"], ...["SENSOR", "FAN", "HUMIDIFIER", "LIGHT"].map((v) => [v, labels[v]])] });
-      let searchTimer;
-      filters.addEventListener("input", (event) => {
+      filters.addEventListener("input", () => {
+        // Farms loc client-side tren toan bo du lieu da tai; areas/devices
+        // goi server (debounce 300ms, ve trang 1).
+        if (page === "farms") return renderEntity();
         clearTimeout(searchTimer);
-        const apply = () => { pageNo = 1; load(); };
-        if (event.target.name === "search") searchTimer = setTimeout(apply, 250);
-        else apply();
+        searchTimer = setTimeout(() => {
+          pageNo = 1;
+          load();
+        }, 300);
       });
       return;
     }
@@ -321,6 +342,20 @@
         choices: selectChoices(houses, "HouseId", "HouseName"),
       });
     }
+    if (page === "analytics") {
+      field(filters, "house_id", "Nhà yến", {
+        choices: [
+          ["", "Tất cả nhà yến"],
+          ...selectChoices(houses, "HouseId", "HouseName"),
+        ],
+      });
+      field(filters, "zone_id", "Khu vực", {
+        choices: [
+          ["", "Tất cả khu vực"],
+          ...selectChoices(zones, "ZoneId", "ZoneName"),
+        ],
+      });
+    }
     if (page === "events") {
       field(filters, "status", "Trạng thái", {
         choices: [
@@ -331,66 +366,56 @@
         ],
       });
     }
-    if (["sensors", "birds"].includes(page)) {
+    if (["sensors", "birds", "analytics"].includes(page)) {
       for (const [k, label] of [
         ["from", "Từ"],
         ["to", "Đến (không bao gồm)"],
       ]) {
         const input = field(filters, k, label, { type: "datetime-local" });
-        if (page === "sensors") {
-          input.step = "0.001";
-          const manualPeriod = () => { defaultSensorPeriod = false; };
-          input.addEventListener("input", manualPeriod);
-          input.addEventListener("change", manualPeriod);
-          continue;
-        }
-        const d = new Date(Date.now() - (k === "from" ? 86400000 : 0));
+        // Input datetime-local mặc định chỉ chính xác đến phút, nhưng số đo
+        // ghi theo giây nên mốc "đến" bị cắt về đầu phút sẽ loại mất bản ghi
+        // vừa ghi trong phút hiện tại. Cho input nhận giây để mốc khớp giờ ghi.
+        input.step = "1";
+        if (k === "to") input.addEventListener("input", () => { toEdited = true; });
+        // Báo cáo tương quan mặc định 7 ngày gần nhất; các trang khác 1 ngày.
+        const back =
+          k === "from" ? (page === "analytics" ? 7 * 86400000 : 86400000) : 0;
+        const d = new Date(Date.now() - back);
+        // Làm tròn lên giây tiếp theo để mốc "đến" nằm sau thời điểm hiện tại
+        // (số đo ghi theo mili-giây, mốc cắt về đầu giây sẽ loại mất bản ghi
+        // vừa ghi trong giây hiện tại). Làm tròn cả "từ" để khoảng thời gian
+        // giữ đúng 86400 giây.
+        d.setMilliseconds(0);
+        d.setSeconds(d.getSeconds() + 1);
         input.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
-          .slice(0, 16);
+          .slice(0, 19);
       }
-      updateSensorPeriod();
     }
-    if (page === "controls") {
-      const view = field(filters, "view", "Hiển thị", { choices: [["state", "Trạng thái hiện tại"], ["history", "Lịch sử điều khiển"]] });
-      field(filters, "device_id", "Lọc thiết bị", { choices: [["", "Tất cả"], ...selectChoices(devices.filter((d) => d.DeviceType !== "SENSOR"), "DeviceId", "DeviceName")] });
-      field(filters, "command", "Lệnh", { choices: [["", "Tất cả"], ["TURN_ON", "Bật"], ["TURN_OFF", "Tắt"]] });
-      field(filters, "mode", "Chế độ ghi trong nhật ký", { choices: [["", "Tất cả"], ["AUTO", "Tự động"], ["MANUAL", "Thủ công"]] });
-      for (const [key, label] of [["from", "Từ"], ["to", "Đến (không bao gồm)"]])
-        field(filters, key, label, { type: "datetime-local", required: false });
-      const updateHistoryFilters = () => {
-        filters.querySelectorAll("input,select").forEach((input) => {
-          if (input === view) return;
-          input.disabled = view.value !== "history";
-          input.parentElement.hidden = input.disabled;
-        });
-      };
-      view.addEventListener("change", updateHistoryFilters);
-      updateHistoryFilters();
+    if (page === "dashboard") {
+      field(filters, "house_id", "Nhà yến", {
+        choices: [
+          ["", "Tất cả nhà yến"],
+          ...selectChoices(houses, "HouseId", "HouseName"),
+        ],
+      });
     }
-    if (["dashboard", "alerts"].includes(page)) {
-      filters.hidden = true;
+    if (["alerts", "controls"].includes(page)) {
+      field(filters, "search", "Tìm kiếm", { required: false });
+      filters.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => load(), 300);
+      });
       return;
     }
-    filters.append(button("Áp dụng", () => { pageNo = 1; return load(); }));
-  }
-  function updateSensorPeriod() {
-    if (page !== "sensors" || !defaultSensorPeriod) return;
-    // The exclusive end includes the current millisecond, without rounding to
-    // a minute or extending the range beyond the clock's 1 ms precision.
-    const end = Date.now() + 1;
-    for (const [key, time] of [["from", end - 86400000], ["to", end]]) {
-      const date = new Date(time);
-      $("filters").querySelector(`[name=${key}]`).value =
-        new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, -1);
-    }
+    filters.append(button("Áp dụng", () => load()));
   }
   function params() {
     const p = new URLSearchParams();
     $("filters")
       .querySelectorAll("input,select")
       .forEach((i) => {
-        if (i.value && !i.disabled)
+        if (i.value)
           p.set(
             i.name,
             ["from", "to"].includes(i.name)
@@ -426,7 +451,22 @@
     $("count").textContent = `${records.length} dòng đang hiển thị`;
   }
   function renderEntity() {
-    const c = configs[page], records = items;
+    const c = configs[page],
+      f = $("filters");
+    // Farms load toan bo nha tu /farms/overview trong 1 lan goi (khong
+    // phan trang) nen loc client-side; areas/devices server da loc.
+    let records = items;
+    if (page === "farms") {
+      const term = (
+        f.querySelector("[name=search]").value || ""
+      ).toLocaleLowerCase("vi");
+      const status = f.querySelector("[name=status]").value;
+      records = items.filter(
+        (r) =>
+          (!status || r.Status === status) &&
+          Object.values(r).join(" ").toLocaleLowerCase("vi").includes(term),
+      );
+    }
     table(c.columns, records, (r) => [
       ...(user.Role === "ADMIN"
         ? [
@@ -448,7 +488,9 @@
         : []),
     ]);
     $("count").textContent =
-      `Trang ${pageNo} · ${records.length} dòng · tổng ${total} kết quả phù hợp`;
+      page === "farms"
+        ? `Trang ${pageNo} · ${records.length}/${items.length} dòng trang này · tổng ${total}`
+        : `Trang ${pageNo} · ${items.length} dòng trang này · tổng ${total}`;
   }
   async function threshold(zoneId) {
     selectedZone = zoneId;
@@ -460,17 +502,22 @@
     const form = $("thresholdForm");
     form.replaceChildren();
     $("thresholdEditor").hidden = false;
-    for (const [k, label, min, max] of [
-      ["MinTemperature", "Nhiệt độ tối thiểu", -40, 100],
-      ["MaxTemperature", "Nhiệt độ tối đa", -40, 100],
-      ["MinHumidity", "Độ ẩm tối thiểu", 0, 100],
-      ["MaxHumidity", "Độ ẩm tối đa", 0, 100],
+    for (const [k, label, min, max, required] of [
+      ["MinTemperature", "Nhiệt độ tối thiểu", -40, 100, true],
+      ["MaxTemperature", "Nhiệt độ tối đa", -40, 100, true],
+      ["MinHumidity", "Độ ẩm tối thiểu", 0, 100, true],
+      ["MaxHumidity", "Độ ẩm tối đa", 0, 100, true],
+      // Ngưỡng ánh sáng (lux) cho quy tắc LIGHT AUTO: bỏ trống cả hai ô
+      // nghĩa là khu vực chưa cấu hình ngưỡng sáng.
+      ["MinLightLux", "Ánh sáng tối thiểu (lux)", 0, 200000, false],
+      ["MaxLightLux", "Ánh sáng tối đa (lux)", 0, 200000, false],
     ]) {
       const i = field(form, k, label, {
         type: "number",
         min,
         maxValue: max,
         step: "0.01",
+        required,
       });
       i.value = row?.[k] ?? "";
       i.disabled = user.Role !== "ADMIN";
@@ -483,9 +530,42 @@
         e.preventDefault();
         save.disabled = true;
         try {
+          // Ô trống phải gửi null (bỏ hẳn khỏi payload) chứ không phải
+          // Number("") = 0, để "chưa cấu hình" không thành ngưỡng 0 lux.
           const data = Object.fromEntries(
-            [...new FormData(form)].map(([k, v]) => [k, Number(v)]),
+            [...new FormData(form)]
+              .filter(([, v]) => v !== "")
+              .map(([k, v]) => [k, Number(v)]),
           );
+          // Kiem tra client-side truoc khi goi API (cung cau chu nhu server).
+          const hasMinLux = data.MinLightLux !== undefined;
+          const hasMaxLux = data.MaxLightLux !== undefined;
+          if (hasMinLux !== hasMaxLux) {
+            message(
+              "Cần gửi cả MinLightLux và MaxLightLux, hoặc bỏ trống cả hai.",
+              true,
+            );
+            return;
+          }
+          if (
+            (data.MinTemperature !== undefined &&
+              data.MaxTemperature !== undefined &&
+              data.MinTemperature > data.MaxTemperature) ||
+            (data.MinHumidity !== undefined &&
+              data.MaxHumidity !== undefined &&
+              data.MinHumidity > data.MaxHumidity)
+          ) {
+            message("Min phải nhỏ hơn hoặc bằng Max.", true);
+            return;
+          }
+          if (
+            hasMinLux &&
+            hasMaxLux &&
+            data.MinLightLux > data.MaxLightLux
+          ) {
+            message("MinLightLux phải nhỏ hơn hoặc bằng MaxLightLux.", true);
+            return;
+          }
           if (rowVersion) data.row_version = rowVersion;
           await api("/thresholds/" + zoneId, rowVersion ? "PUT" : "POST", data);
           await threshold(zoneId);
@@ -564,22 +644,110 @@
     $("chartNote").textContent =
       `${points.length} số đo · ${low} → ${high} · ${new Date(points[0].RecordeAt).toLocaleString("vi-VN")} → ${new Date(points.at(-1).RecordeAt).toLocaleString("vi-VN")}. Mỗi đường là một cảm biến. Tối đa 1000 số đo mới nhất trong khoảng lọc.`;
   }
+  // P4: he so tuong quan Pearson giua hai chuoi so cung do dai.
+  // Can toi thieu 3 cap (khop SP: duoi 3 ngay co InRangePct thi
+  // PearsonInRangeVsNet la NULL, CorrelationStrength la INSUFFICIENT_DATA).
+  function pearson(pairs) {
+    if (pairs.length < 3) return null;
+    const mx = pairs.reduce((s, p) => s + p[0], 0) / pairs.length;
+    const my = pairs.reduce((s, p) => s + p[1], 0) / pairs.length;
+    let num = 0,
+      dx = 0,
+      dy = 0;
+    for (const [x, y] of pairs) {
+      num += (x - mx) * (y - my);
+      dx += (x - mx) ** 2;
+      dy += (y - my) ** 2;
+    }
+    if (!dx || !dy) return null;
+    return num / Math.sqrt(dx * dy);
+  }
+  function correlationNote(text) {
+    let note = $("analyticsNote");
+    if (!note) {
+      note = node("p");
+      note.id = "analyticsNote";
+      $("tablePanel").prepend(note);
+    }
+    note.textContent = text;
+  }
+  // P4: the tong hop + dien giai tuong quan cho trang analytics.
+  // Nang suat tam do bang luong chim ra/vao (chua co bang so to thu hoach).
+  function renderCorrelation() {
+    const num = (r, k) => (typeof r[k] === "number" ? r[k] : null);
+    const sum = (k) => items.reduce((s, r) => s + (num(r, k) ?? 0), 0);
+    // % trong nguong theo trong so: tong so do trong nguong / tong so do
+    // o khu da cau hinh nguong (dung dinh nghia InRangePct cua SP).
+    const configured = sum("ConfiguredReadingCount");
+    const inRangePct = configured
+      ? (sum("InRangeCount") / configured) * 100
+      : null;
+    const pairs = items
+      .map((r) => [num(r, "InRangePct"), num(r, "NetMovement")])
+      .filter(([x, y]) => x !== null && y !== null);
+    // Uu tien he so SP tinh san theo tung nha (PearsonInRangeVsNet +
+    // CorrelationStrength di kem tren moi dong); SP tra INSUFFICIENT_DATA
+    // khi duoi 3 ngay co InRangePct. Chi tu tinh o frontend khi SP
+    // khong tra hai cot nay.
+    const spStrength = items.length ? items[0].CorrelationStrength : null;
+    const spR = items.length ? num(items[0], "PearsonInRangeVsNet") : null;
+    const r =
+      spStrength === "INSUFFICIENT_DATA"
+        ? null
+        : spR !== null
+          ? spR
+          : pearson(pairs);
+    const enough = pairs.length >= 3 && r !== null;
+    $("dashboardSummary").hidden = false;
+    $("dashboardSummary").replaceChildren();
+    for (const [label, v] of [
+      ["Dòng dữ liệu (ngày × nhà yến)", items.length],
+      ["Tổng lượt chim vào", sum("BirdInCount")],
+      ["Tổng lượt chim ra", sum("BirdOutCount")],
+      ["Chênh lệch vào − ra", sum("NetMovement")],
+      [
+        "Tổng giờ ước tính trong ngưỡng",
+        sum("EstimatedHoursInRange").toFixed(1) + " giờ",
+      ],
+      [
+        "% trong ngưỡng (theo trọng số số đo)",
+        inRangePct === null ? "Chưa có dữ liệu" : inRangePct.toFixed(1) + " %",
+      ],
+      [
+        "Hệ số tương quan r (% trong ngưỡng ↔ chênh lệch chim)",
+        enough ? r.toFixed(2) : "Chưa đủ dữ liệu",
+      ],
+    ]) {
+      const card = node("div", undefined, "stat");
+      card.append(node("span", label), node("strong", v));
+      $("dashboardSummary").append(card);
+    }
+    correlationNote(
+      !enough
+        ? "Chưa đủ dữ liệu để kết luận tương quan: cần ít nhất 3 ngày có % trong ngưỡng (dưới 3 ngày SP trả PearsonInRangeVsNet là NULL và CorrelationStrength là INSUFFICIENT_DATA)."
+        : spStrength
+          ? `r = ${r.toFixed(2)}: CorrelationStrength = ${spStrength} (SP sp_GetEnvironmentYieldCorrelation tính sẵn theo từng nhà). Đây là tương quan thống kê trên dữ liệu mô phỏng, không phải quan hệ nhân quả.`
+          : `r = ${r.toFixed(2)}: tương quan ${Math.abs(r) >= 0.7 ? "mạnh" : Math.abs(r) >= 0.4 ? "trung bình" : "yếu"}, ${r > 0 ? "thuận — nhà/ngày có môi trường trong ngưỡng nhiều hơn có xu hướng chênh lệch chim vào cao hơn" : r < 0 ? "nghịch — % trong ngưỡng cao hơn đi cùng chênh lệch chim vào thấp hơn" : "gần như không có liên hệ tuyến tính"}. Đây là tương quan thống kê trên dữ liệu mô phỏng, không phải quan hệ nhân quả.`,
+    );
+  }
   async function load() {
-    if (busy) { reloadPending = true; return; }
+    if (busy) return;
     busy = true;
     $("refresh").disabled = true;
     message("Đang tải dữ liệu…");
     try {
-      if (configs[page]) {
-        const query = params();
-        query.set("page", pageNo);
-        query.set("limit", size);
-        const d = await api(`/${page}?${query}`);
+      if (page === "farms") {
+        const rows = await api("/farms/overview");
+        items = rows;
+        total = rows.length;
+        renderEntity();
+      } else if (configs[page]) {
+        const d = await api(`/${page}?page=${pageNo}&limit=${size}&${params()}`);
         items = d.items;
         total = d.total;
         renderEntity();
       } else if (page === "dashboard") {
-        const d = await api("/dashboard/zones");
+        const d = await api("/dashboard/zones?" + params());
         items = d.zones;
         table(
           [
@@ -612,7 +780,6 @@
           $("dashboardSummary").append(card);
         }
       } else if (page === "sensors") {
-        updateSensorPeriod();
         items = await api("/metrics?" + params());
         table(
           [
@@ -641,8 +808,28 @@
           ],
           items,
         );
+      } else if (page === "analytics") {
+        const d = await api("/analytics/correlation?" + params());
+        items = Array.isArray(d) ? d : d.rows || d.items || [];
+        table(
+          [
+            ["ReportDate", "Ngày"],
+            ["HouseName", "Nhà yến"],
+            ["ZoneName", "Khu vực"],
+            ["ReadingCount", "Số số đo"],
+            ["InRangePct", "% trong ngưỡng"],
+            ["EstimatedHoursInRange", "Giờ trong ngưỡng (ước tính)"],
+            ["AvgTemperature", "Nhiệt độ TB (°C)"],
+            ["AvgHumidity", "Độ ẩm TB (%)"],
+            ["BirdInCount", "Chim vào"],
+            ["BirdOutCount", "Chim ra"],
+            ["NetMovement", "Chênh lệch vào − ra"],
+          ],
+          items,
+        );
+        renderCorrelation();
       } else if (page === "alerts") {
-        items = await api("/alerts?limit=1000");
+        items = await api("/alerts?limit=1000&" + params());
         table(
           [
             ["AlertId", "Mã"],
@@ -702,54 +889,90 @@
                 ],
         );
       } else if (page === "controls") {
-        if (params().get("view") === "history") {
-          const query = params();
-          query.set("page", pageNo);
-          query.set("limit", size);
-          const d = await api("/controls?" + query);
+        const back = $("historyBack");
+        if (historyDeviceId) {
+          const d = await api(
+            `/controls?view=history&device_id=${historyDeviceId}`,
+          );
           items = d.items;
           total = d.total;
-          table([["ControlLogId", "Mã nhật ký"], ["DeviceId", "Mã thiết bị"], ["DeviceName", "Thiết bị"], ["UserName", "Người thao tác"], ["Command", "Lệnh"], ["ControlMode", "Chế độ"], ["ExecutionKind", "Nguồn"], ["Result", "Kết quả"], ["ExecuteAt", "Thời gian"]], items.map((r) => ({ ...r, ExecutionKind: r.ExecutionKind || "Lịch sử cũ: chưa xác định nguồn" })));
-          $("count").textContent = `Trang ${pageNo} · ${items.length} dòng · tổng ${total}`;
+          table(
+            [
+              ["ControlLogId", "Mã nhật ký"],
+              ["DeviceId", "Thiết bị"],
+              ["UserId", "Người thực hiện"],
+              ["Command", "Lệnh"],
+              ["Result", "Kết quả"],
+              ["ControlMode", "Chế độ"],
+              ["ExecutionKind", "Loại thực thi"],
+              ["ExecuteAt", "Thời gian"],
+            ],
+            items,
+          );
+          // Nút quay lại danh sách thiết bị (tạo một lần, chỉ hiện ở chế độ lịch sử).
+          let backBtn = back;
+          if (!backBtn) {
+            backBtn = node(
+              "button",
+              "← Quay lại danh sách thiết bị",
+              "secondary",
+            );
+            backBtn.id = "historyBack";
+            backBtn.type = "button";
+            backBtn.addEventListener("click", () => {
+              historyDeviceId = null;
+              load();
+            });
+            $("tablePanel").before(backBtn);
+          }
+          backBtn.hidden = false;
         } else {
-        items = await api("/controls");
-        table(
-          [
-            ["DeviceId", "Mã"],
-            ["DeviceName", "Thiết bị"],
-            ["ZoneId", "Khu vực"],
-            ["DeviceType", "Loại"],
-            ["ControlMode", "Chế độ"],
-            ["IsOn", "Trạng thái mô phỏng"],
-            ["UpdatedAt", "Cập nhật"],
-          ],
-          items,
-          (r) => [
-            button("Thủ công: Bật", () =>
-              control(r, { action: "MANUAL", is_on: true }),
-            ),
-            button("Thủ công: Tắt", () =>
-              control(r, { action: "MANUAL", is_on: false }),
-            ),
-            button("Chế độ AUTO", () =>
-              control(r, { action: "SET_MODE", mode: "AUTO" }),
-            ),
-            button("Áp dụng AUTO", () => control(r, { action: "AUTO" })),
-            button("Lịch sử", async () => {
-              const filters = $("filters");
-              filters.querySelector("[name=view]").value = "history";
-              filters.querySelector("[name=view]").dispatchEvent(new Event("change"));
-              filters.querySelector("[name=device_id]").value = r.DeviceId;
-              pageNo = 1;
-              await load();
-            }),
-          ],
-        );
+          if (back) back.hidden = true;
+          items = await api(
+            "/controls" + (params().toString() ? "?" + params() : ""),
+          );
+          table(
+            [
+              ["DeviceId", "Mã"],
+              ["DeviceName", "Thiết bị"],
+              ["ZoneId", "Khu vực"],
+              ["DeviceType", "Loại"],
+              ["ControlMode", "Chế độ"],
+              ["IsOn", "Trạng thái mô phỏng"],
+              ["UpdatedAt", "Cập nhật"],
+            ],
+            items,
+            (r) => [
+              button("Thủ công: Bật", () =>
+                control(r, { action: "MANUAL", is_on: true }),
+              ),
+              button("Thủ công: Tắt", () =>
+                control(r, { action: "MANUAL", is_on: false }),
+              ),
+              button("Chế độ AUTO", () =>
+                control(r, { action: "SET_MODE", mode: "AUTO" }),
+              ),
+              button("Áp dụng AUTO", async () => {
+                const reading = prompt(
+                  "Mã số đo mới nhất của cảm biến cùng khu vực:",
+                );
+                if (reading === null) return;
+                if (!/^\d+$/.test(reading) || Number(reading) <= 0) {
+                  message("Mã số đo phải là số nguyên dương.", true);
+                  return;
+                }
+                await control(r, { action: "AUTO", reading_id: reading });
+              }),
+              button("Lịch sử", () => {
+                historyDeviceId = r.DeviceId;
+                load();
+              }),
+            ],
+          );
         }
       }
-      const paged = configs[page] || (page === "controls" && params().get("view") === "history");
-      $("previous").disabled = !paged || pageNo === 1;
-      $("next").disabled = !paged || pageNo * size >= total;
+      $("previous").disabled = !configs[page] || pageNo === 1;
+      $("next").disabled = !configs[page] || pageNo * size >= total;
       message(
         "Đã cập nhật từ SQL Server lúc " +
           new Date().toLocaleTimeString("vi-VN") +
@@ -767,13 +990,36 @@
     } finally {
       busy = false;
       $("refresh").disabled = false;
-      if (reloadPending) { reloadPending = false; load(); }
     }
   }
   async function control(r, data) {
-    const result = await api("/controls/" + r.DeviceId, "POST", data);
+    await api("/controls/" + r.DeviceId, "POST", data);
     await load();
-    message(result.ExecutionStatus === "NO_CHANGE" ? "Không có thay đổi trạng thái hoặc chế độ." : result.StateChanged ? "Đã đổi trạng thái mô phỏng và ghi nhật ký." : "Đã đổi chế độ; trạng thái bật/tắt giữ nguyên, không ghi lệnh bật/tắt.");
+  }
+  // P2: nhan dashboard_update qua Socket.IO; mat ket noi thi polling 2s van chay.
+  function startRealtime() {
+    if (!window.io) return;
+    const socket = io({ transports: ["websocket", "polling"] });
+    socket.on("dashboard_update", () => {
+      if (!document.hidden) load();
+      refreshBell();
+    });
+    socket.on("new_alert", (a) => {
+      refreshBell();
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(`Cảnh báo ${a.alert_type} — ${a.zone_name}`, {
+          body: a.message,
+        });
+      }
+    });
+  }
+  async function refreshBell() {
+    try {
+      const s = await api("/alerts/summary");
+      $("alertBellCount").textContent = s.pending ?? 0;
+    } catch (err) {
+      // Bell giu gia tri cu neu khong lay duoc so lieu.
+    }
   }
   async function start() {
     try {
@@ -796,9 +1042,11 @@
       $("description").textContent =
         page === "birds"
           ? "Thống kê lượt di chuyển; không phải tổng số chim đang cư trú."
-          : page === "controls"
-            ? "AUTO áp dụng theo yêu cầu trên số đo mô phỏng mới nhất cùng khu vực; không chạy nền. Nhật ký chỉ ghi thay đổi bật/tắt. LIGHT chưa có quy tắc AUTO."
-            : "Theo dõi và quản lý dữ liệu mô phỏng hoặc nhập thủ công của nhà yến.";
+          : page === "analytics"
+            ? "Tương quan giữa ổn định môi trường (giờ trong ngưỡng) và lượng chim ra/vào, lọc theo nhà yến, khu vực và khoảng ngày. Năng suất tạm đo bằng lượng chim vì chưa có bảng số tổ thu hoạch."
+            : page === "controls"
+              ? "Thay đổi trạng thái mô phỏng trong ứng dụng. Chưa kết nối phần cứng."
+            : "Theo dõi và quản lý dữ liệu nhà yến.";
       if (page === "login") {
         location.replace("/");
         return;
@@ -808,10 +1056,16 @@
       editor();
       filterSetup();
       await load();
-      if (["dashboard", "alerts", "events", "controls"].includes(page))
+      refreshBell();
+      if ("Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission();
+      }
+      if (["dashboard", "alerts", "events", "controls"].includes(page)) {
         setInterval(() => {
           if (!document.hidden) load();
-        }, 10000);
+        }, 2000);
+        startRealtime();
+      }
     } catch (err) {
       message(err.message, true);
     }
@@ -834,16 +1088,37 @@
       b.disabled = false;
     }
   });
-  $("refresh").addEventListener("click", () => load());
+  $("refresh").addEventListener("click", () => {
+    // Làm mới thì đưa mốc "đến" về hiện tại (chính xác đến giây) để bản ghi
+    // mới sau lần tải trước được tính. Không ghi đè khi người dùng đã tự
+    // chọn mốc "đến".
+    if (!toEdited) {
+      const to = $("filters").querySelector('input[name="to"]');
+      if (to) {
+        const d = new Date();
+        // Làm tròn lên giây tiếp theo để mốc "đến" nằm sau thời điểm hiện tại.
+        d.setMilliseconds(0);
+        d.setSeconds(d.getSeconds() + 1);
+        // Nếu làm mới trong cùng giây với lần tải đầu, mốc làm tròn sẽ bằng
+        // mốc cũ — cộng thêm 1 giây để mốc "đến" mới luôn lớn hơn mốc cũ.
+        const prev = to.value ? new Date(to.value) : null;
+        if (prev && d.getTime() <= prev.getTime()) {
+          d.setTime(prev.getTime() + 1000);
+        }
+        to.value = new Date(d - d.getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 19);
+      }
+    }
+    load();
+  });
   $("previous").addEventListener("click", () => {
-    if (busy) return;
     if (pageNo > 1) {
       pageNo--;
       load();
     }
   });
   $("next").addEventListener("click", () => {
-    if (busy) return;
     pageNo++;
     load();
   });

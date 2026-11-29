@@ -32,7 +32,7 @@ DECLARE @Expected TABLE (
     IsUnique BIT NOT NULL, FilterNormalized VARCHAR(400) NOT NULL
 );
 INSERT @Expected VALUES
- ('IX_Readings_Device_Time','SensorReadings','DeviceId:0,RecordeAt:1,ReadingId:1','Humidity,Temperature',0,''),
+ ('IX_Readings_Device_Time','SensorReadings','DeviceId:0,RecordeAt:1,ReadingId:1','CO2Ppm,Humidity,LightLux,Temperature',0,''),
  ('IX_Alerts_Zone_Status','Alerts','ZoneId:0,Status:0','',0,''),
  ('IX_AlertActions_Alert_Time','AlertActions','AlertId:0,ActionAt:0,ActionId:0','',0,''),
  ('UX_Readings_Device_Event','SensorReadings','DeviceId:0,SourceEventId:0','',1,'SOURCEEVENTIDISNOTNULL');

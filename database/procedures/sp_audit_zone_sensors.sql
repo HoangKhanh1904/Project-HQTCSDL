@@ -12,6 +12,7 @@ GO
 
 CREATE OR ALTER PROCEDURE dbo.sp_AuditZoneSensorsWithCursor
     @HouseId INT = NULL,                  -- NULL: kiểm tra toàn bộ các nhà yến
+    @ManagerId INT = NULL,                -- NULL: không giới hạn nhà (ADMIN); STAFF truyền UserID
     @AutoGenerateAlert BIT = 1,           -- 1: Tự động ghi nhận Alert nếu vượt ngưỡng
     @TotalZonesChecked INT = NULL OUTPUT, -- Số khu vực đã kiểm tra qua Cursor
     @AbnormalZonesCount INT = NULL OUTPUT -- Số khu vực phát hiện bất thường môi trường
@@ -63,7 +64,8 @@ BEGIN
         INNER JOIN dbo.SwiftletHouses h ON z.HouseId = h.HouseId
         INNER JOIN dbo.EnvironmentThresholds t ON z.ZoneId = t.ZoneId
         WHERE z.Status = 'ACTIVE'
-          AND (@HouseId IS NULL OR z.HouseId = @HouseId);
+          AND (@HouseId IS NULL OR z.HouseId = @HouseId)
+          AND (@ManagerId IS NULL OR z.HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId = @ManagerId));
 
     -- 2. MỞ CURSOR (OPEN)
     OPEN zone_cursor;
@@ -140,7 +142,7 @@ BEGIN
                         SELECT 1 FROM dbo.Alerts
                         WHERE ZoneId = @CurZoneId 
                           AND AlertType = @AlertType 
-                          AND Status = 'PENDING'
+                          AND Status IN ('PENDING','ACKNOWLEDGED')
                     )
                     BEGIN
                         INSERT INTO dbo.Alerts (ZoneId, ReadingId, AlertType, Message, Status, CreatedAt)
@@ -150,7 +152,7 @@ BEGIN
                     END
                     ELSE
                     BEGIN
-                        SET @ActionTaken = N'Cảnh báo PENDING đã tồn tại, bỏ qua tạo mới';
+                        SET @ActionTaken = N'Cảnh báo đang mở đã tồn tại, bỏ qua tạo mới';
                     END
                 END
 
