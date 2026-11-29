@@ -471,8 +471,10 @@ def test_control_history_and_latest_auto(
     f = fixture_data
     path = f"/controls/{f['FAN']}"
     client.data("POST", path, json={"action": "SET_MODE", "mode": "AUTO"})
-    ingest(server, test_config, "readings", reading(f, temperature=35))
-    auto = client.data("POST", path, json={"action": "AUTO"})
+    created = ingest(server, test_config, "readings", reading(f, temperature=35))
+    auto = client.data(
+        "POST", path, json={"action": "AUTO", "reading_id": created.json()["data"]["ReadingId"]}
+    )
     assert auto["IsOn"] is True and auto["StateChanged"] is True
     client.data("POST", path, json={"action": "MANUAL", "is_on": False})
     history = client.data(
