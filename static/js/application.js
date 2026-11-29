@@ -381,6 +381,12 @@
         const back =
           k === "from" ? (page === "analytics" ? 7 * 86400000 : 86400000) : 0;
         const d = new Date(Date.now() - back);
+        // Làm tròn lên giây tiếp theo để mốc "đến" nằm sau thời điểm hiện tại
+        // (số đo ghi theo mili-giây, mốc cắt về đầu giây sẽ loại mất bản ghi
+        // vừa ghi trong giây hiện tại). Làm tròn cả "từ" để khoảng thời gian
+        // giữ đúng 86400 giây.
+        d.setMilliseconds(0);
+        d.setSeconds(d.getSeconds() + 1);
         input.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
           .slice(0, 19);
@@ -1090,6 +1096,9 @@
       const to = $("filters").querySelector('input[name="to"]');
       if (to) {
         const d = new Date();
+        // Làm tròn lên giây tiếp theo để mốc "đến" nằm sau thời điểm hiện tại.
+        d.setMilliseconds(0);
+        d.setSeconds(d.getSeconds() + 1);
         to.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
           .slice(0, 19);
