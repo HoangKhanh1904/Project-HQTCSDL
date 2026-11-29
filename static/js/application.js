@@ -22,6 +22,7 @@
       columns: [
         ["HouseId", "Mã"],
         ["HouseName", "Nhà yến"],
+        ["Address", "Địa chỉ"],
         ["ManagerName", "Quản lý"],
         ["Status", "Trạng thái"],
         ["ZoneCount", "Số khu vực"],
@@ -62,6 +63,7 @@
     editing = null,
     selectedZone = null,
     rowVersion = null,
+    historyDeviceId = null,
     busy = false;
   let houses = [],
     zones = [],
@@ -136,6 +138,7 @@
     NEW: "Mới",
     AUTO: "Tự động",
     MANUAL: "Thủ công",
+    SIMULATED: "Mô phỏng",
   };
   function value(v, key = "") {
     if (v === null || v === undefined) return "Chưa có dữ liệu";
@@ -370,6 +373,12 @@
         const back =
           k === "from" ? (page === "analytics" ? 7 * 86400000 : 86400000) : 0;
         const d = new Date(Date.now() - back);
+        // "Đến" là mốc loại trừ và input chỉ chính xác đến phút: làm tròn lên
+        // đầu phút tiếp theo để không loại mất bản ghi vừa ghi trong phút này.
+        if (k === "to") {
+          d.setSeconds(0, 0);
+          d.setMinutes(d.getMinutes() + 1);
+        }
         input.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
           .slice(0, 16);
@@ -872,43 +881,87 @@
                 ],
         );
       } else if (page === "controls") {
-        items = await api(
-          "/controls" + (params().toString() ? "?" + params() : ""),
-        );
-        table(
-          [
-            ["DeviceId", "Mã"],
-            ["DeviceName", "Thiết bị"],
-            ["ZoneId", "Khu vực"],
-            ["DeviceType", "Loại"],
-            ["ControlMode", "Chế độ"],
-            ["IsOn", "Trạng thái mô phỏng"],
-            ["UpdatedAt", "Cập nhật"],
-          ],
-          items,
-          (r) => [
-            button("Thủ công: Bật", () =>
-              control(r, { action: "MANUAL", is_on: true }),
-            ),
-            button("Thủ công: Tắt", () =>
-              control(r, { action: "MANUAL", is_on: false }),
-            ),
-            button("Chế độ AUTO", () =>
-              control(r, { action: "SET_MODE", mode: "AUTO" }),
-            ),
-            button("Áp dụng AUTO", async () => {
-              const reading = prompt(
-                "Mã số đo mới nhất của cảm biến cùng khu vực:",
-              );
-              if (reading === null) return;
-              if (!/^\d+$/.test(reading) || Number(reading) <= 0) {
-                message("Mã số đo phải là số nguyên dương.", true);
-                return;
-              }
-              await control(r, { action: "AUTO", reading_id: reading });
-            }),
-          ],
-        );
+        const back = $("historyBack");
+        if (historyDeviceId) {
+          const d = await api(
+            `/controls?view=history&device_id=${historyDeviceId}`,
+          );
+          items = d.items;
+          total = d.total;
+          table(
+            [
+              ["ControlLogId", "Mã nhật ký"],
+              ["DeviceId", "Thiết bị"],
+              ["UserId", "Người thực hiện"],
+              ["Command", "Lệnh"],
+              ["Result", "Kết quả"],
+              ["ControlMode", "Chế độ"],
+              ["ExecutionKind", "Loại thực thi"],
+              ["ExecuteAt", "Thời gian"],
+            ],
+            items,
+          );
+          // Nút quay lại danh sách thiết bị (tạo một lần, chỉ hiện ở chế độ lịch sử).
+          let backBtn = back;
+          if (!backBtn) {
+            backBtn = node(
+              "button",
+              "← Quay lại danh sách thiết bị",
+              "secondary",
+            );
+            backBtn.id = "historyBack";
+            backBtn.type = "button";
+            backBtn.addEventListener("click", () => {
+              historyDeviceId = null;
+              load();
+            });
+            $("tablePanel").before(backBtn);
+          }
+          backBtn.hidden = false;
+        } else {
+          if (back) back.hidden = true;
+          items = await api(
+            "/controls" + (params().toString() ? "?" + params() : ""),
+          );
+          table(
+            [
+              ["DeviceId", "Mã"],
+              ["DeviceName", "Thiết bị"],
+              ["ZoneId", "Khu vực"],
+              ["DeviceType", "Loại"],
+              ["ControlMode", "Chế độ"],
+              ["IsOn", "Trạng thái mô phỏng"],
+              ["UpdatedAt", "Cập nhật"],
+            ],
+            items,
+            (r) => [
+              button("Thủ công: Bật", () =>
+                control(r, { action: "MANUAL", is_on: true }),
+              ),
+              button("Thủ công: Tắt", () =>
+                control(r, { action: "MANUAL", is_on: false }),
+              ),
+              button("Chế độ AUTO", () =>
+                control(r, { action: "SET_MODE", mode: "AUTO" }),
+              ),
+              button("Áp dụng AUTO", async () => {
+                const reading = prompt(
+                  "Mã số đo mới nhất của cảm biến cùng khu vực:",
+                );
+                if (reading === null) return;
+                if (!/^\d+$/.test(reading) || Number(reading) <= 0) {
+                  message("Mã số đo phải là số nguyên dương.", true);
+                  return;
+                }
+                await control(r, { action: "AUTO", reading_id: reading });
+              }),
+              button("Lịch sử", () => {
+                historyDeviceId = r.DeviceId;
+                load();
+              }),
+            ],
+          );
+        }
       }
       $("previous").disabled = !configs[page] || pageNo === 1;
       $("next").disabled = !configs[page] || pageNo * size >= total;
@@ -1027,7 +1080,20 @@
       b.disabled = false;
     }
   });
-  $("refresh").addEventListener("click", () => load());
+  $("refresh").addEventListener("click", () => {
+    // Làm mới thì đưa mốc "đến" về hiện tại (làm tròn lên đầu phút tiếp theo)
+    // để bản ghi mới sau lần tải trước được tính.
+    const to = $("filters").querySelector('input[name="to"]');
+    if (to) {
+      const d = new Date();
+      d.setSeconds(0, 0);
+      d.setMinutes(d.getMinutes() + 1);
+      to.value = new Date(d - d.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16);
+    }
+    load();
+  });
   $("previous").addEventListener("click", () => {
     if (pageNo > 1) {
       pageNo--;
