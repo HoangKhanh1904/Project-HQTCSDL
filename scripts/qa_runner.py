@@ -837,12 +837,11 @@ def test_32(c):
                 break
 
     def ensure_no_open_tran(cur):
+        # QA32 can giao tac truoc do dong lai truoc khi ap dung fixture:
         # sp_Fixture yeu cau @@TRANCOUNT=0 (guard THROW 52603). Tren CI
-        # (ODBC Driver 18) viec deploy setup.sql/05_deadlock.sql de lai
-        # DDL trong mot giao tac chua commit (@@TRANCOUNT>0) — COMMIT de
-        # hoan tat viec deploy va dua @@TRANCOUNT ve 0. Dung ROLLBACK se
-        # huy luon DDL vua deploy (sp_Fixture bien mat, loi 2812).
-        run_noresult(cur, "WHILE @@TRANCOUNT > 0 COMMIT;")
+        # (ODBC Driver 18) mot giao tac van mo khi QA32 bat dau — dong no
+        # bang ROLLBACK, roi reset fixture bang SQL truc tiep.
+        run_noresult(cur, "WHILE @@TRANCOUNT > 0 ROLLBACK;")
 
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
     try:
@@ -860,7 +859,19 @@ def test_32(c):
                         if not cur2.nextset():
                             break
         tag = 'qa_dl_' + uuid.uuid4().hex[:16]
+        # At the very start: dong giao tac truoc do neu con mo.
+        run_noresult(cur2, "IF @@TRANCOUNT <> 0 ROLLBACK;")
         ensure_no_open_tran(cur2)
+        # Reset fixture explicitly, ngay truoc pre-check: xoa du lieu cu
+        # cua tag roi chen 2 dong fixture (matk=1/1000, matk=2/2000).
+        run_noresult(cur2,
+                     "DELETE FROM sc_isolation.TaiKhoan WHERE RunTag=?; "
+                     "INSERT sc_isolation.TaiKhoan(RunTag,matk,tentk,sotien) "
+                     "VALUES(?,1,N'SC_ISOLATION_FIXTURE_V1',1000),"
+                     "(?,2,N'SC_ISOLATION_FIXTURE_V1',2000);",
+                     tag, tag, tag)
+        # Restore isolation and clean session state.
+        run_noresult(cur2, "SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL READ COMMITTED;")
         # Diagnostic: replicate sp_Fixture guard (52603) — report exactly
         # which condition would fire, instead of the opaque error. If this
         # pre-check passes but sp_Fixture still throws, the cause is elsewhere.
@@ -871,23 +882,14 @@ def test_32(c):
         require(diag['tc'] == 0 and diag['tag_bad'] == 0,
                 'QA32 pre-check before RESET: @@TRANCOUNT=%s tag_bad=%s tag=%r'
                 % (diag['tc'], diag['tag_bad'], tag))
-        # Setup/teardown truc tiep bang SQL thay vi sp_Fixture: guard cua
-        # sp_Fixture (52603) van no tren CI (ODBC Driver 18) du @@TRANCOUNT
-        # da ve 0 — tranh phu thuoc vao no; muc dich cua QA32 la deadlock
-        # T1/T2, khong phai fixture.
-        run_noresult(cur2,
-                     "DELETE FROM sc_isolation.TaiKhoan WHERE RunTag=?; "
-                     "INSERT sc_isolation.TaiKhoan(RunTag,matk,tentk,sotien) "
-                     "VALUES(?,1,N'SC_ISOLATION_FIXTURE_V1',1000),"
-                     "(?,2,N'SC_ISOLATION_FIXTURE_V1',2000);",
-                     tag, tag, tag)
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
         require(r1['Result'] == 'T1_SUCCESS',
                 'QA32 deadlock T1 solo @Fix=1 must succeed: ' + str(r1))
         r2 = one(cur2, "EXEC sc_isolation.sp_deadlock_T2 @RunTag=?,@Fix=1", tag)
         require(r2['Result'] == 'T2_SUCCESS',
                 'QA32 deadlock T2 solo @Fix=1 must succeed: ' + str(r2))
-        ensure_no_open_tran(cur2)
+        # At the end: dong giao tac neu con mo, roi don fixture.
+        run_noresult(cur2, "IF @@TRANCOUNT <> 0 ROLLBACK;")
         run_noresult(cur2,
                      "DELETE FROM sc_isolation.TaiKhoan WHERE RunTag=?;", tag)
     finally:
