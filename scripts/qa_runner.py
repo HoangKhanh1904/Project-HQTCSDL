@@ -844,6 +844,16 @@ def test_32(c):
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
     try:
         cur2 = conn2.cursor()
+        def diag(label):
+            # In so lieu that cua session len log CI thay vi doan.
+            # @@OPTIONS & 2 = IMPLICIT_TRANSACTIONS bat (1) hay tat (0).
+            try:
+                d = one(cur2, "SELECT @@TRANCOUNT AS tc, (@@OPTIONS & 2) AS impl, @@SPID AS spid")
+                print("QA32 DIAG %s: tc=%s impl=%s spid=%s pyodbc_autocommit=%s" % (
+                    label, d['tc'], d['impl'], d['spid'], conn2.autocommit))
+            except Exception as e:
+                print("QA32 DIAG %s: ERROR %s" % (label, e))
+        diag("after_connect")
         # Tren CI (ODBC Driver 18/Linux) IMPLICIT_TRANSACTIONS co the bat,
         # khien moi SELECT tu mo giao tac — pre-check SELECT @@TRANCOUNT
         # tu lam @@TRANCOUNT=1. Tat no ngay khi mo connection.
@@ -863,6 +873,7 @@ def test_32(c):
         # Hoan tat deploy: COMMIT de DDL ton tai, @@TRANCOUNT ve 0.
         # (ROLLBACK se huy bang vua deploy.)
         run_noresult(cur2, "WHILE @@TRANCOUNT > 0 COMMIT;")
+        diag("after_deploy_commit")
         # Kiem tra object da deploy day du chua — fail som neu thieu.
         object_check = one(cur2, """
             SELECT
@@ -884,6 +895,7 @@ def test_32(c):
                      "VALUES(?,1,N'SC_ISOLATION_FIXTURE_V1',1000),"
                      "(?,2,N'SC_ISOLATION_FIXTURE_V1',2000);",
                      tag, tag, tag)
+        diag("after_fixture_reset")
         # Dam bao khong con giao tac mo truoc khi chay T1/T2. COMMIT ngay
         # truoc pre-check (khong phai chi sau deploy): fixture reset
         # DELETE+INSERT cung mo giao tac neu autocommit khong tac dung
@@ -896,6 +908,7 @@ def test_32(c):
             pass
         run_noresult(cur2, "WHILE @@TRANCOUNT > 0 COMMIT;")
         run_noresult(cur2, "SET IMPLICIT_TRANSACTIONS OFF;")
+        diag("before_precheck")
         tc = scalar(cur2, "SELECT @@TRANCOUNT")
         require(tc == 0, 'QA32 pre-check: @@TRANCOUNT=%s (must be 0)' % (tc,))
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
