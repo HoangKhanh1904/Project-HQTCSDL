@@ -8,7 +8,7 @@ from flask import Blueprint, g, render_template, request, session, current_app
 from werkzeug.security import check_password_hash
 
 from .. import db
-from ..auth import login_required, role_required, simulator_required
+from ..auth import login_required, role_required, simulator_required, managed_house_ids, require_house_access, require_zone_access, require_device_access, require_alert_access, require_event_access
 from ..responses import ApiError, ok
 from ..validation import choice, event_time, json_body, number, req_guid, req_int
 
@@ -44,6 +44,23 @@ def limit():
     if value > 1000:
         raise ApiError(400, "INVALID_INPUT", "limit tối đa 1000.")
     return value
+
+
+def search_term():
+    term = request.args.get("q") or request.args.get("search")
+    if term is None:
+        return None
+    term = term.strip()
+    if not term:
+        return None
+    if len(term) > 100:
+        raise ApiError(400, "INVALID_INPUT", "Từ khóa tìm kiếm tối đa 100 ký tự.")
+    return term
+
+
+def like_pattern(term):
+    escaped = term.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]")
+    return "%" + escaped + "%"
 
 
 def period(required=False):
@@ -118,6 +135,7 @@ def page(page="dashboard"):
         "sensors",
         "alerts",
         "birds",
+        "analytics",
         "events",
         "controls",
         "login",
@@ -212,12 +230,40 @@ ENTITIES = {
     ),
 }
 
+# Cot tim kiem theo entity cho tim kiem phia server (list_entity).
+SEARCH_COLUMNS = {
+    "farms": ("HouseName", "Address"),
+    "areas": ("ZoneName", "Description"),
+    "devices": ("DeviceName", "DeviceType"),
+}
+
+
+@bp.get("/api/farms/overview")
+@login_required
+def farms_overview():
+    return ok(
+        rows_proc(
+            "sp_GetHouseOverview",
+            {"ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"]},
+        )
+    )
+
 
 @bp.get("/api/<entity>")
 @login_required
 def list_entity(entity):
     if entity not in ENTITIES:
         raise ApiError(404, "NOT_FOUND", "Không tìm thấy API.")
+    status = request.args.get("status")
+    if status:
+        allowed = (
+            {"ACTIVE", "INACTIVE", "MAINTENANCE"}
+            if entity == "devices"
+            else {"ACTIVE", "INACTIVE"}
+        )
+        if status not in allowed:
+            raise ApiError(400, "INVALID_INPUT", "status không hợp lệ.")
+    term = search_term()
     table, key, _, cols = ENTITIES[entity]
     page_no = query_id("page") or 1
     size = limit()
@@ -226,12 +272,40 @@ def list_entity(entity):
         if entity != "farms"
         else None
     )
-    where = (
-        " WHERE " + ("HouseId" if entity == "areas" else "ZoneId") + "=?"
-        if parent
-        else ""
-    )
-    params = [parent] if parent else []
+    if entity == "areas" and parent:
+        require_house_access(parent)
+    if entity == "devices" and parent:
+        require_zone_access(parent)
+    conditions = []
+    params = []
+    if parent:
+        conditions.append(("HouseId" if entity == "areas" else "ZoneId") + "=?")
+        params.append(parent)
+    if session.get("role") == "STAFF":
+        if entity == "farms":
+            conditions.append("ManagerId=?")
+            params.append(g.user["UserID"])
+        elif entity == "areas":
+            conditions.append(
+                "HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?)"
+            )
+            params.append(g.user["UserID"])
+        elif entity == "devices":
+            conditions.append(
+                "ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?))"
+            )
+            params.append(g.user["UserID"])
+    if status:
+        conditions.append("Status=?")
+        params.append(status)
+    if term is not None:
+        pattern = like_pattern(term)
+        columns = SEARCH_COLUMNS[entity]
+        conditions.append(
+            "(" + " OR ".join(f"{column} LIKE ?" for column in columns) + ")"
+        )
+        params.extend([pattern] * len(columns))
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
     records = db.query(
         f"SELECT {cols} FROM dbo.{table}{where} ORDER BY {key} DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
         params + [(page_no - 1) * size, size],
@@ -306,10 +380,21 @@ def save_entity(entity, item_id=None):
 @bp.get("/api/dashboard/zones")
 @login_required
 def dashboard():
-    raw = rows_proc("sp_GetZoneDashboard", {"ZoneId": query_id("zone_id")})
+    house_id = query_id("house_id")
+    if house_id is not None:
+        require_house_access(house_id)
+    raw = rows_proc(
+        "sp_GetZoneDashboard",
+        {
+            "ZoneId": query_id("zone_id"),
+            "HouseId": house_id,
+            "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
+        },
+    )
     zones = [
         {
             "zone_id": r["ZoneId"],
+            "house_id": r["HouseId"],
             "zone_name": r["ZoneName"],
             "house_name": r["HouseName"],
             "temperature": r["AvgTemperature"],
@@ -324,20 +409,46 @@ def dashboard():
     return ok({"source": "SQL_SERVER", "zones": zones})
 
 
+@bp.get("/api/audit/cursor")
+@login_required
+def audit_cursor():
+    house_id = query_id("house_id")
+    if house_id is not None:
+        require_house_access(house_id)
+    raw = rows_proc(
+        "sp_AuditZoneSensorsWithCursor",
+        {
+            "HouseId": house_id,
+            "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
+        },
+    )
+    return ok({"source": "T-SQL_CURSOR", "results": raw, "total": len(raw)})
+
+
 @bp.get("/api/metrics")
 @login_required
 def metrics():
     start, end = period()
+    house_id = query_id("house_id")
+    zone_id = query_id("zone_id")
+    device_id = query_id("device_id")
+    if house_id is not None:
+        require_house_access(house_id)
+    if zone_id is not None:
+        require_zone_access(zone_id)
+    if device_id is not None:
+        require_device_access(device_id)
     return ok(
         rows_proc(
             "sp_GetEnvironmentMetrics",
             {
-                "HouseId": query_id("house_id"),
-                "ZoneId": query_id("zone_id"),
-                "DeviceId": query_id("device_id"),
+                "HouseId": house_id,
+                "ZoneId": zone_id,
+                "DeviceId": device_id,
                 "From": start,
                 "To": end,
                 "Limit": limit(),
+                "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
             },
         )
     )
@@ -346,12 +457,43 @@ def metrics():
 @bp.get("/api/alerts")
 @login_required
 def alerts():
+    term = search_term()
     zone = query_id("zone_id")
+    if zone is not None:
+        require_zone_access(zone)
+    sql = "SELECT TOP (?) AlertId,ZoneId,ReadingId,AlertType,Message,Status,CreatedAt,ResolvedAt FROM dbo.Alerts WHERE (? IS NULL OR ZoneId=?)"
+    params = [limit(), zone, zone]
+    if session.get("role") == "STAFF" and zone is None:
+        sql += " AND ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?))"
+        params.append(g.user["UserID"])
+    if term is not None:
+        sql += " AND (Message LIKE ? OR AlertType LIKE ?)"
+        pattern = like_pattern(term)
+        params.extend([pattern, pattern])
+    sql += " ORDER BY CreatedAt DESC,AlertId DESC"
+    return ok(db.query(sql, params))
+
+
+@bp.get("/api/alerts/summary")
+@login_required
+def alerts_summary():
+    """P3: so luong alert theo trang thai (cho chuong thong bao trong app)."""
+    where = ""
+    params = []
+    if session.get("role") == "STAFF":
+        where = " WHERE ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?))"
+        params = [g.user["UserID"]]
+    rows = db.query(
+        f"SELECT Status, COUNT(*) AS Cnt FROM dbo.Alerts{where} GROUP BY Status",
+        params,
+    )
+    counts = {r["Status"]: r["Cnt"] for r in rows}
     return ok(
-        db.query(
-            "SELECT TOP (?) AlertId,ZoneId,ReadingId,AlertType,Message,Status,CreatedAt,ResolvedAt FROM dbo.Alerts WHERE (? IS NULL OR ZoneId=?) ORDER BY CreatedAt DESC,AlertId DESC",
-            [limit(), zone, zone],
-        )
+        {
+            "pending": counts.get("PENDING", 0),
+            "acknowledged": counts.get("ACKNOWLEDGED", 0),
+            "resolved": counts.get("RESOLVED", 0),
+        }
     )
 
 
@@ -365,12 +507,14 @@ def alert_action(alert_id, action):
     }
     if action not in procs:
         raise ApiError(404, "NOT_FOUND", "Hành động không hợp lệ.")
+    require_alert_access(alert_id)
     return procedure(procs[action], {"AlertId": alert_id, "UserId": g.user["UserID"]})
 
 
 @bp.get("/api/thresholds/<int:zone_id>")
 @login_required
 def threshold(zone_id):
+    require_zone_access(zone_id)
     rows = rows_proc("sp_GetEnvironmentThreshold", {"ZoneId": zone_id})
     if rows and rows[0].get("Code") == "THRESHOLD_NOT_FOUND":
         return ok([])
@@ -388,18 +532,34 @@ def threshold(zone_id):
 def save_threshold(zone_id):
     data = json_body()
     params = {"ZoneId": zone_id, "UserId": g.user["UserID"]}
-    for key, lower, upper in [
-        ("MinTemperature", -40, 100),
-        ("MaxTemperature", -40, 100),
-        ("MinHumidity", 0, 100),
-        ("MaxHumidity", 0, 100),
+    for key, lower, upper, required in [
+        ("MinTemperature", -40, 100, True),
+        ("MaxTemperature", -40, 100, True),
+        ("MinHumidity", 0, 100, True),
+        ("MaxHumidity", 0, 100, True),
+        # Ngưỡng ánh sáng là tùy chọn: bỏ trống cả hai = chưa cấu hình.
+        ("MinLightLux", 0, 200000, False),
+        ("MaxLightLux", 0, 200000, False),
     ]:
-        params[key] = number(data, key, lower, upper, required=True)
+        params[key] = number(data, key, lower, upper, required=required)
     if (
         params["MinTemperature"] > params["MaxTemperature"]
         or params["MinHumidity"] > params["MaxHumidity"]
     ):
         raise ApiError(400, "INVALID_INPUT", "Min phải nhỏ hơn hoặc bằng Max.")
+    if (params["MinLightLux"] is None) != (params["MaxLightLux"] is None):
+        raise ApiError(
+            400,
+            "INVALID_INPUT",
+            "Cần gửi cả MinLightLux và MaxLightLux, hoặc bỏ trống cả hai.",
+        )
+    if (
+        params["MinLightLux"] is not None
+        and params["MinLightLux"] > params["MaxLightLux"]
+    ):
+        raise ApiError(
+            400, "INVALID_INPUT", "MinLightLux phải nhỏ hơn hoặc bằng MaxLightLux."
+        )
     if request.method == "PUT":
         try:
             value = bytes.fromhex(data.get("row_version", ""))
@@ -458,6 +618,7 @@ def birds():
         raise ApiError(400, "INVALID_INPUT", "house_id là bắt buộc.")
     if not db.query("SELECT HouseId FROM dbo.SwiftletHouses WHERE HouseId=?", [house]):
         raise ApiError(404, "HOUSE_NOT_FOUND", "Nhà yến không tồn tại.")
+    require_house_access(house)
     # This procedure groups local Vietnam dates, independently of sensor server time.
     dates = [
         datetime.fromisoformat(request.args[k].replace("Z", "+00:00"))
@@ -469,6 +630,43 @@ def birds():
         rows_proc(
             "sp_GetBirdMovementDaily",
             {"HouseId": house, "From": dates[0], "To": dates[1]},
+        )
+    )
+
+
+@bp.get("/api/analytics/correlation")
+@login_required
+def analytics_correlation():
+    """P4: bao cao tuong quan moi truong - chim ra/vao theo nha va khoang ngay.
+
+    Goi SP sp_GetEnvironmentYieldCorrelation(@HouseId, @ZoneId, @From, @To):
+    moi dong = 1 nha x 1 ngay (ReportDate): so gio trong nguong uoc tinh,
+    ti le thoi gian trong nguong, tong chim IN/OUT va chenh lech (IN - OUT).
+    ZoneId/ZoneName chi la tham so loc (NULL khi khong loc khu); phan chim
+    luon la cap nha vi BirdMovementEvents khong co ZoneId.
+    house_id/zone_id tuy chon (bo trong = tat ca); from/to bat buoc, co mui gio.
+    """
+    start, end = period(required=True)
+    house = query_id("house_id")
+    zone = query_id("zone_id")
+    if house is not None and not db.query(
+        "SELECT HouseId FROM dbo.SwiftletHouses WHERE HouseId=?", [house]
+    ):
+        raise ApiError(404, "HOUSE_NOT_FOUND", "Nhà yến không tồn tại.")
+    if house is not None:
+        require_house_access(house)
+    if zone is not None:
+        require_zone_access(zone)
+    return ok(
+        rows_proc(
+            "sp_GetEnvironmentYieldCorrelation",
+            {
+                "HouseId": house,
+                "ZoneId": zone,
+                "From": start,
+                "To": end,
+                "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
+            },
         )
     )
 
@@ -510,14 +708,21 @@ def events():
     status = request.args.get("status") or None
     if status not in (None, "NEW", "ACKNOWLEDGED", "RESOLVED"):
         raise ApiError(400, "INVALID_INPUT", "status không hợp lệ.")
+    house_id = query_id("house_id")
+    zone_id = query_id("zone_id")
+    if house_id is not None:
+        require_house_access(house_id)
+    if zone_id is not None:
+        require_zone_access(zone_id)
     return ok(
         rows_proc(
             "sp_GetSimulatedSystemEvents",
             {
-                "HouseId": query_id("house_id"),
-                "ZoneId": query_id("zone_id"),
+                "HouseId": house_id,
+                "ZoneId": zone_id,
                 "Status": status,
                 "Limit": limit(),
+                "ManagerId": None if session.get("role") == "ADMIN" else g.user["UserID"],
             },
         )
     )
@@ -527,6 +732,7 @@ def events():
 @role_required("ADMIN", "STAFF")
 def event_status(event_id):
     data = json_body()
+    require_event_access(event_id)
     return procedure(
         "sp_UpdateSimulatedEventStatus",
         {
@@ -538,21 +744,75 @@ def event_status(event_id):
     )
 
 
+def control_history():
+    device_id = query_id("device_id")
+    if device_id is not None:
+        require_device_access(device_id)
+    command = request.args.get("command")
+    if command is not None and command not in ("TURN_ON", "TURN_OFF"):
+        raise ApiError(400, "INVALID_INPUT", "command không hợp lệ.")
+    start, end = period()
+    page_no = query_id("page") or 1
+    size = limit()
+    conditions = []
+    params = []
+    if device_id is not None:
+        conditions.append("DeviceId=?")
+        params.append(device_id)
+    if session.get("role") == "STAFF":
+        conditions.append(
+            "DeviceId IN (SELECT DeviceId FROM dbo.Devices WHERE ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?)))"
+        )
+        params.append(g.user["UserID"])
+    if command is not None:
+        conditions.append("Command=?")
+        params.append(command)
+    if start is not None:
+        conditions.append("ExecuteAt>=?")
+        params.append(start)
+    if end is not None:
+        conditions.append("ExecuteAt<?")
+        params.append(end)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    cols = "ControlLogId,DeviceId,UserId,Command,Result,ControlMode,ExecutionKind,ExecuteAt"
+    # Múi giờ hiển thị: không lọc theo ngày thì dùng giờ địa phương (+07:00) như
+    # trang controls; có lọc from/to thì from/to đã đổi sang UTC (DB_TIMEZONE)
+    # nên ExecuteAt cũng trả theo UTC (+00:00) cho khớp khung lọc.
+    display_tz = None if start is not None else "Asia/Ho_Chi_Minh"
+    records = db.query(
+        f"SELECT {cols} FROM dbo.ControlLogs{where} ORDER BY ExecuteAt DESC, ControlLogId DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        params + [(page_no - 1) * size, size],
+        timezone=display_tz,
+    )
+    total = db.query(f"SELECT COUNT_BIG(*) AS N FROM dbo.ControlLogs{where}", params)[0][
+        "N"
+    ]
+    return ok({"items": records, "total": total, "page": page_no, "limit": size})
+
+
 @bp.get("/api/controls")
 @login_required
 def controls():
-    return ok(
-        db.query(
-            "SELECT d.DeviceId,d.DeviceName,d.ZoneId,d.DeviceType,s.ControlMode,s.IsOn,s.UpdatedAt FROM dbo.Devices d LEFT JOIN dbo.DeviceControlSettings s ON s.DeviceId=d.DeviceId WHERE d.DeviceType<>'SENSOR' ORDER BY d.DeviceId",
-            timezone="Asia/Ho_Chi_Minh",
-        )
-    )
+    if request.args.get("view") == "history":
+        return control_history()
+    term = search_term()
+    sql = "SELECT d.DeviceId,d.DeviceName,d.ZoneId,d.DeviceType,s.ControlMode,s.IsOn,s.UpdatedAt FROM dbo.Devices d LEFT JOIN dbo.DeviceControlSettings s ON s.DeviceId=d.DeviceId WHERE d.DeviceType<>'SENSOR'"
+    params = []
+    if session.get("role") == "STAFF":
+        sql += " AND d.ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?))"
+        params = [g.user["UserID"]]
+    if term is not None:
+        sql += " AND d.DeviceName LIKE ?"
+        params.append(like_pattern(term))
+    sql += " ORDER BY d.DeviceId"
+    return ok(db.query(sql, params, timezone="Asia/Ho_Chi_Minh"))
 
 
 @bp.post("/api/controls/<int:device_id>")
 @role_required("ADMIN", "STAFF")
 def control(device_id):
     data = json_body()
+    require_device_access(device_id)
     action = choice(data, "action", {"SET_MODE", "MANUAL", "AUTO"})
     params = {"DeviceId": device_id, "UserId": g.user["UserID"], "Action": action}
     if action == "SET_MODE":

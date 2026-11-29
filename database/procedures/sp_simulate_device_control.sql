@@ -10,10 +10,12 @@ BEGIN
     SET XACT_ABORT ON;
     DECLARE @Entry INT=@@TRANCOUNT,@Saved BIT=0,@Success BIT=0,@Code VARCHAR(32)='SYSTEM_ERROR',@ErrorNumber INT;
     DECLARE @ZoneId INT,@Type VARCHAR(30),@DeviceStatus VARCHAR(20),@ZoneStatus VARCHAR(20),
-        @OldMode VARCHAR(6),@OldOn BIT,@NewMode VARCHAR(6),@NewOn BIT,@Changed BIT=0,@ControlLogId BIGINT;
+        @OldMode VARCHAR(6),@OldOn BIT,@NewMode VARCHAR(6),@NewOn BIT,@Changed BIT=0,@ControlLogId BIGINT,
+        @ModeChanged BIT=0,@StateChanged BIT=0;
     DECLARE @SensorId INT,@SensorZone INT,@SensorType VARCHAR(30),@SensorStatus VARCHAR(20),
-        @Temp DECIMAL(5,2),@Humidity DECIMAL(5,2),@ReadingTime DATETIME2,
-        @MinT DECIMAL(5,2),@MaxT DECIMAL(5,2),@MinH DECIMAL(5,2),@MaxH DECIMAL(5,2);
+        @Temp DECIMAL(5,2),@Humidity DECIMAL(5,2),@LightLux DECIMAL(9,2),@ReadingTime DATETIME2,
+        @MinT DECIMAL(5,2),@MaxT DECIMAL(5,2),@MinH DECIMAL(5,2),@MaxH DECIMAL(5,2),
+        @MinLightLux DECIMAL(9,2),@MaxLightLux DECIMAL(9,2);
     BEGIN TRY
         IF @Entry=0 BEGIN TRANSACTION;
         ELSE BEGIN SAVE TRANSACTION SimControlSave; SET @Saved=1; END;
@@ -36,7 +38,7 @@ BEGIN
             -- lock their device row, so MANUAL and AUTO cannot interleave writes.
             SELECT @SensorZone=ZoneId,@SensorType=DeviceType,@SensorStatus=Status
             FROM dbo.Devices WITH(UPDLOCK,HOLDLOCK) WHERE DeviceId=@SensorId;
-            SELECT @Temp=Temperature,@Humidity=Humidity,@ReadingTime=RecordeAt
+            SELECT @Temp=Temperature,@Humidity=Humidity,@LightLux=LightLux,@ReadingTime=RecordeAt
             FROM dbo.SensorReadings WITH(HOLDLOCK) WHERE ReadingId=@ReadingId AND DeviceId=@SensorId;
             IF @Temp IS NULL OR @SensorType<>'SENSOR' OR @SensorStatus<>'ACTIVE'
             BEGIN SET @Code='READING_UNAVAILABLE'; GOTO BusinessFailure; END;
@@ -60,18 +62,33 @@ BEGIN
         BEGIN
             IF @NewMode='MANUAL' BEGIN SET @Code='MANUAL_OVERRIDE'; GOTO BusinessFailure; END;
             IF @SensorZone<>@ZoneId BEGIN SET @Code='READING_ZONE_MISMATCH'; GOTO BusinessFailure; END;
-            IF @Type='LIGHT' BEGIN SET @Code='RULE_UNAVAILABLE'; GOTO BusinessFailure; END;
-            SELECT @MinT=MinTemperature,@MaxT=MaxTemperature,@MinH=MinHumidity,@MaxH=MaxHumidity
+            SELECT @MinT=MinTemperature,@MaxT=MaxTemperature,@MinH=MinHumidity,@MaxH=MaxHumidity,
+                   @MinLightLux=MinLightLux,@MaxLightLux=MaxLightLux
             FROM dbo.EnvironmentThresholds WITH(HOLDLOCK) WHERE ZoneId=@ZoneId;
             IF @MinT IS NULL BEGIN SET @Code='THRESHOLD_NOT_FOUND'; GOTO BusinessFailure; END;
+            -- LIGHT needs an actual lux sample: NULL means missing data, not 0 lux.
+            IF @Type='LIGHT' AND @LightLux IS NULL
+            BEGIN SET @Code='READING_UNAVAILABLE'; GOTO BusinessFailure; END;
+            -- A zone that never configured light thresholds keeps LIGHT AUTO
+            -- rejected instead of inventing a lux range.
+            IF @Type='LIGHT' AND (@MinLightLux IS NULL OR @MaxLightLux IS NULL)
+            BEGIN SET @Code='THRESHOLD_NOT_FOUND'; GOTO BusinessFailure; END;
             -- Hysteresis uses configured min/max, with equality retaining state
             -- when min=max. No biological thresholds, PID or hardware feedback.
             IF @Type='FAN'
                 SET @NewOn=CASE WHEN @Temp>@MaxT THEN 1 WHEN @Temp<@MinT THEN 0 ELSE @NewOn END;
             IF @Type='HUMIDIFIER'
                 SET @NewOn=CASE WHEN @Humidity<@MinH THEN 1 WHEN @Humidity>@MaxH THEN 0 ELSE @NewOn END;
+            -- Darker than MinLightLux turns the lamp on; brighter than
+            -- MaxLightLux turns it off; inside the band (and exactly on a
+            -- threshold) the previous state is retained.
+            IF @Type='LIGHT'
+                SET @NewOn=CASE WHEN @LightLux<@MinLightLux THEN 1 WHEN @LightLux>@MaxLightLux THEN 0 ELSE @NewOn END;
         END;
-        IF @OldMode IS NULL OR @NewMode<>@OldMode OR @NewOn<>@OldOn
+        SET @ModeChanged=CASE WHEN @OldMode IS NULL OR @NewMode<>@OldMode THEN 1 ELSE 0 END;
+        -- A missing setting represents the default OFF state, not an OFF command.
+        SET @StateChanged=CASE WHEN @NewOn<>COALESCE(@OldOn,0) THEN 1 ELSE 0 END;
+        IF @ModeChanged=1 OR @StateChanged=1
         BEGIN
             IF @OldMode IS NULL
                 INSERT dbo.DeviceControlSettings(DeviceId,DeviceType,ControlMode,IsOn)
@@ -79,11 +96,15 @@ BEGIN
             ELSE
                 UPDATE dbo.DeviceControlSettings SET ControlMode=@NewMode,IsOn=@NewOn,UpdatedAt=DATEADD(HOUR,7,SYSUTCDATETIME())
                 WHERE DeviceId=@DeviceId;
-            -- SUCCESS means the SQL simulation state was applied. Metadata
-            -- distinguishes these rows from legacy commands/hardware claims.
+            SET @Changed=1;
+        END;
+        -- ControlLogs records actual ON/OFF transitions only. Mode-only changes
+        -- update settings atomically without inventing a hardware/state command.
+        IF @StateChanged=1
+        BEGIN
             INSERT dbo.ControlLogs(DeviceId,UserId,Command,Result,ControlMode,ExecutionKind)
             VALUES(@DeviceId,@UserId,CASE WHEN @NewOn=1 THEN 'TURN_ON' ELSE 'TURN_OFF' END,'SUCCESS',@NewMode,'SIMULATED');
-            SET @ControlLogId=CONVERT(BIGINT,SCOPE_IDENTITY()); SET @Changed=1;
+            SET @ControlLogId=CONVERT(BIGINT,SCOPE_IDENTITY());
         END;
         IF @Entry=0 COMMIT;
         SET @Success=1; SET @Code='OK';
@@ -98,11 +119,12 @@ BEGIN
     IF @Entry=0 AND XACT_STATE()<>0 ROLLBACK;
     ELSE IF @Saved=1 AND XACT_STATE()=1 ROLLBACK TRANSACTION SimControlSave;
     Result:
-    IF @Success=0 BEGIN SET @NewMode=NULL; SET @NewOn=NULL; SET @Changed=0; SET @ControlLogId=NULL; END;
+    IF @Success=0 BEGIN SET @NewMode=NULL; SET @NewOn=NULL; SET @Changed=0; SET @ControlLogId=NULL; SET @ModeChanged=0; SET @StateChanged=0; END;
     SET @ResultCode=@Code;
     SELECT @Success AS Success,@Code AS Code,@ErrorNumber AS ErrorNumber,@DeviceId AS DeviceId,
         @NewMode AS ControlMode,@NewOn AS IsOn,@Changed AS Changed,@ControlLogId AS ControlLogId,
         CAST('SIMULATED' AS VARCHAR(9)) AS ExecutionKind,
-        CASE WHEN @Success=0 THEN 'REJECTED' WHEN @Changed=1 THEN 'APPLIED' ELSE 'NO_CHANGE' END AS ExecutionStatus;
+        CASE WHEN @Success=0 THEN 'REJECTED' WHEN @Changed=1 THEN 'APPLIED' ELSE 'NO_CHANGE' END AS ExecutionStatus,
+        @ModeChanged AS ModeChanged,@StateChanged AS StateChanged;
 END;
 GO

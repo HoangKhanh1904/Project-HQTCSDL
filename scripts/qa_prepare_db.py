@@ -30,6 +30,16 @@ SOURCE_FILES=[
     'database/procedures/sp_simulated_system_events.sql',
     'database/procedures/sp_simulate_device_control.sql',
     'scripts/analytics_qa.sql',
+    'database/concurrency/sp_get_environment_threshold.sql',
+    'database/procedures/sp_create_environment_threshold.sql',
+    'database/procedures/sp_get_environment_yield_correlation.sql',
+    'database/procedures/sp_get_zone_dashboard.sql',
+    'database/procedures/sp_get_environment_metrics.sql',
+    'database/procedures/sp_get_house_overview.sql',
+    'database/procedures/sp_audit_zone_sensors.sql',
+    'database/p7_view_trigger.sql',
+    'database/p8_retention.sql',
+    'database/p8_index_readings.sql',
 ]
 
 

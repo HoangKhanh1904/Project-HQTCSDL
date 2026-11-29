@@ -4,10 +4,13 @@ from pathlib import Path
 from datetime import timedelta
 
 from flask import Flask
+from flask_socketio import SocketIO
 from werkzeug.exceptions import HTTPException
 
 from . import db
 from .responses import ApiError, fail, ok  # noqa: F401
+
+socketio = SocketIO()
 
 
 def create_app(test_config=None):
@@ -28,6 +31,13 @@ def create_app(test_config=None):
         MAX_CONTENT_LENGTH=64 * 1024,  # body tối đa 64 KB
         DB_TIMEZONE=os.getenv("MSSQL_TIMEZONE", "UTC"),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        # P3: cau hinh thong bao (Gmail SMTP). Xem swiftletcare_backend/env.example.backend.
+        SMTP_HOST=os.getenv("SMTP_HOST", "smtp.gmail.com"),
+        SMTP_PORT=os.getenv("SMTP_PORT", "587"),
+        SMTP_USER=os.getenv("SMTP_USER", ""),
+        SMTP_PASSWORD=os.getenv("SMTP_PASSWORD", ""),
+        SMTP_FROM=os.getenv("SMTP_FROM", ""),
+        NOTIFY_EMAILS=os.getenv("NOTIFY_EMAILS", ""),
     )
     if test_config:
         app.config.update(test_config)
@@ -36,6 +46,16 @@ def create_app(test_config=None):
 
     logging.basicConfig(level=logging.INFO)
     db.init_app(app)
+
+    # P2: Socket.IO dung eventlet (deploy hien tai chay truc tiep bang
+    # python run.py nen chi can doi cach khoi dong server, khong can cau hinh
+    # worker nhu khi dung gunicorn/Docker).
+    socketio.init_app(
+        app,
+        async_mode="eventlet",
+        cors_allowed_origins=["http://127.0.0.1:5000", "http://localhost:5000"],
+    )
+    from . import realtime  # noqa: F401 - registers Socket.IO handlers
 
     from .routes import health, simulator
 
