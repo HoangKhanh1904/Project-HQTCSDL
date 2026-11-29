@@ -842,8 +842,13 @@ def test_32(c):
                 break
 
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
+    # Tren CI (Driver 18/Linux) connection vua mo da co @@TRANCOUNT=1
+    # (giao tac thua ke tu luc connect, truoc moi cau lenh) — ep lai
+    # autocommit bang attribute roi ROLLBACK ngay de dong no, truoc deploy.
+    conn2.autocommit = True
     try:
         cur2 = conn2.cursor()
+        run_noresult(cur2, "WHILE @@TRANCOUNT > 0 ROLLBACK;")
         def diag(label):
             # In so lieu that cua session len log CI thay vi doan.
             # @@OPTIONS & 2 = IMPLICIT_TRANSACTIONS bat (1) hay tat (0).
