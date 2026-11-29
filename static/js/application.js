@@ -72,6 +72,9 @@
   const size = 50;
   // Debounce o tim kiem: go tiep thi huy hen cu, chi goi load() sau 300ms.
   let searchTimer = null;
+  // Người dùng đã tự sửa mốc "đến" (thay vì dùng mặc định) thì Làm mới
+  // không được ghi đè khoảng thời gian họ đã chọn.
+  let toEdited = false;
   function message(text, error = false) {
     $("message").textContent = text;
     $("message").classList.toggle("error", error);
@@ -369,19 +372,18 @@
         ["to", "Đến (không bao gồm)"],
       ]) {
         const input = field(filters, k, label, { type: "datetime-local" });
+        // Input datetime-local mặc định chỉ chính xác đến phút, nhưng số đo
+        // ghi theo giây nên mốc "đến" bị cắt về đầu phút sẽ loại mất bản ghi
+        // vừa ghi trong phút hiện tại. Cho input nhận giây để mốc khớp giờ ghi.
+        input.step = "1";
+        if (k === "to") input.addEventListener("input", () => { toEdited = true; });
         // Báo cáo tương quan mặc định 7 ngày gần nhất; các trang khác 1 ngày.
         const back =
           k === "from" ? (page === "analytics" ? 7 * 86400000 : 86400000) : 0;
         const d = new Date(Date.now() - back);
-        // "Đến" là mốc loại trừ và input chỉ chính xác đến phút: làm tròn lên
-        // đầu phút tiếp theo để không loại mất bản ghi vừa ghi trong phút này.
-        if (k === "to") {
-          d.setSeconds(0, 0);
-          d.setMinutes(d.getMinutes() + 1);
-        }
         input.value = new Date(d - d.getTimezoneOffset() * 60000)
           .toISOString()
-          .slice(0, 16);
+          .slice(0, 19);
       }
     }
     if (page === "dashboard") {
@@ -1081,16 +1083,17 @@
     }
   });
   $("refresh").addEventListener("click", () => {
-    // Làm mới thì đưa mốc "đến" về hiện tại (làm tròn lên đầu phút tiếp theo)
-    // để bản ghi mới sau lần tải trước được tính.
-    const to = $("filters").querySelector('input[name="to"]');
-    if (to) {
-      const d = new Date();
-      d.setSeconds(0, 0);
-      d.setMinutes(d.getMinutes() + 1);
-      to.value = new Date(d - d.getTimezoneOffset() * 60000)
-        .toISOString()
-        .slice(0, 16);
+    // Làm mới thì đưa mốc "đến" về hiện tại (chính xác đến giây) để bản ghi
+    // mới sau lần tải trước được tính. Không ghi đè khi người dùng đã tự
+    // chọn mốc "đến".
+    if (!toEdited) {
+      const to = $("filters").querySelector('input[name="to"]');
+      if (to) {
+        const d = new Date();
+        to.value = new Date(d - d.getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 19);
+      }
     }
     load();
   });

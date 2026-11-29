@@ -363,7 +363,7 @@ def test_browser_threshold_events_control_and_error_state(
             # Fault-state UI test deliberately intercepts only a failed response.
             # Successful E2E paths above always use real SQL/HTTP.
             page.route(
-                "**/api/dashboard/zones",
+                "**/api/dashboard/zones*",
                 lambda route: route.fulfill(
                     status=503,
                     content_type="application/json",
