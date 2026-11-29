@@ -875,12 +875,55 @@ def test_32(c):
             conn2.close()
 
 
+def test_34(c):
+    # P8: retention - gom so do cu theo gio/ngay, xoa raw, chay lai idempotent.
+    f = fixture(c)
+    # (a) 2 so do cu (100 ngay truoc, cung gio, cung lenh INSERT de cung timestamp)
+    # + 1 so do moi.
+    c.execute(
+        "INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,CO2Ppm,LightLux,RecordeAt)"
+        " VALUES (?,28,80,400,1000,DATEADD(DAY,-100,SYSDATETIME())),"
+        " (?,30,84,600,2000,DATEADD(DAY,-100,SYSDATETIME()))",
+        f['device'], f['device'])
+    c.execute(
+        "INSERT dbo.SensorReadings(DeviceId,Temperature,Humidity,CO2Ppm,LightLux,RecordeAt)"
+        " VALUES (?,28,80,400,1000,SYSDATETIME())",
+        f['device'])
+    # (b) Chay SP retention (giu 90 ngay).
+    res = rows(c, "EXEC dbo.sp_AggregateSensorReadings @RetentionDays=?", 90)
+    require(len(res) == 1 and res[0]['HourlyRowsAdded'] == 1
+            and res[0]['DailyRowsAdded'] == 1 and res[0]['RawRowsDeleted'] == 2,
+            'QA34 retention must aggregate 1 hourly + 1 daily row and delete 2 raw rows: ' + str(res))
+    # (c) Bang tong hop co dung gia tri.
+    h = rows(c, "SELECT * FROM dbo.SensorReadingsHourly WHERE DeviceId=?", f['device'])
+    require(len(h) == 1 and h[0]['ReadingCount'] == 2
+            and float(h[0]['AvgTemperature']) == 29.0
+            and float(h[0]['AvgHumidity']) == 82.0
+            and float(h[0]['AvgCO2Ppm']) == 500.0
+            and float(h[0]['AvgLightLux']) == 1500.0,
+            'QA34 hourly aggregate values wrong: ' + str(h))
+    d = rows(c, "SELECT * FROM dbo.SensorReadingsDaily WHERE DeviceId=?", f['device'])
+    require(len(d) == 1 and d[0]['ReadingCount'] == 2
+            and float(d[0]['AvgTemperature']) == 29.0,
+            'QA34 daily aggregate values wrong: ' + str(d))
+    # (d) So do cu da xoa, so do moi con nguyen.
+    require(len(rows(c, "SELECT ReadingId FROM dbo.SensorReadings WHERE DeviceId=? AND RecordeAt < DATEADD(DAY,-90,SYSDATETIME())", f['device'])) == 0,
+            'QA34 old raw readings must be deleted')
+    require(len(rows(c, "SELECT ReadingId FROM dbo.SensorReadings WHERE DeviceId=? AND RecordeAt >= DATEADD(DAY,-90,SYSDATETIME())", f['device'])) == 1,
+            'QA34 recent raw reading must survive')
+    # (e) Chay lai -> 0/0/0 (idempotent).
+    res2 = rows(c, "EXEC dbo.sp_AggregateSensorReadings @RetentionDays=?", 90)
+    require(len(res2) == 1 and res2[0]['HourlyRowsAdded'] == 0
+            and res2[0]['DailyRowsAdded'] == 0 and res2[0]['RawRowsDeleted'] == 0,
+            'QA34 retention re-run must be a no-op: ' + str(res2))
+
+
 AUTOMATED={
     1:test_01,2:test_02,3:test_03,4:test_04,5:test_05,6:test_06,
     7:test_07,8:test_08,9:test_09,10:test_10,11:test_11,12:test_12,
     13:test_13,14:test_14,15:test_15,16:test_16,17:test_17,18:test_18,
     19:test_19,
-    23:test_23,25:test_25,26:test_26,27:test_27,28:test_28,29:test_29,30:test_30,31:test_31,32:test_32,
+    23:test_23,25:test_25,26:test_26,27:test_27,28:test_28,29:test_29,30:test_30,31:test_31,32:test_32,34:test_34,
 }
 MANUAL={
     20:'Use separate STAFF/ADMIN/Ingest logins; never simulate permissions with an admin connection',
@@ -892,7 +935,7 @@ MANUAL={
 
 
 def main():
-    p=argparse.ArgumentParser(description='TV4 SQL QA (28 automated + 5 NOT TESTED/manual)')
+    p=argparse.ArgumentParser(description='TV4 SQL QA (29 automated + 5 NOT TESTED/manual)')
     p.add_argument('--strict',action='store_true',help='non-zero if any NOT TESTED')
     args=p.parse_args()
     connection_string=os.getenv('QA_CONN_STR')

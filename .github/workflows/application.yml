@@ -2,7 +2,7 @@ name: Application regression
 
 on:
   pull_request:
-    branches: [test]
+    branches: [test, main]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   sql-flask-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       PYTHONUTF8: '1'
     steps:
@@ -41,6 +41,41 @@ jobs:
         run: python tools/prepare_application_tests.py
       - name: Real SQL Server, Flask, browser and concurrency tests
         run: python -m pytest -q --junitxml=.test-artifacts/results.xml
+      - name: Prepare QA database
+        # qa_prepare_db.py does not create databases: create the empty
+        # SwiftletCare_QA database on the provisioned server first, then
+        # publish QA_CONN_STR for the next steps (password is never echoed).
+        run: |
+          python - <<'EOF'
+          import json, os, pyodbc
+          with open('.test-env.json', encoding='utf-8') as f:
+              sa_password = json.load(f)['sa_password']
+          master = (
+              'DRIVER={ODBC Driver 18 for SQL Server};'
+              'SERVER=127.0.0.1,14339;DATABASE=master;UID=sa;'
+              f'PWD={sa_password};Encrypt=yes;TrustServerCertificate=yes;'
+          )
+          with pyodbc.connect(master, autocommit=True) as conn:
+              conn.execute(
+                  "IF DB_ID('SwiftletCare_QA') IS NULL "
+                  "CREATE DATABASE SwiftletCare_QA;"
+              )
+          qa_conn_str = (
+              'DRIVER={ODBC Driver 18 for SQL Server};'
+              'SERVER=127.0.0.1,14339;DATABASE=SwiftletCare_QA;UID=sa;'
+              f'PWD={sa_password};Encrypt=yes;TrustServerCertificate=yes;'
+          )
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write(f'QA_CONN_STR={qa_conn_str}\n')
+          EOF
+      - name: Deploy QA database
+        run: python scripts/qa_prepare_db.py
+      - name: Run QA suite (qa_runner.py)
+        # Exit 1 on any FAIL (see scripts/qa_runner.py main()); the log is
+        # kept in .test-artifacts/ and uploaded with the other evidence.
+        run: |
+          set -o pipefail
+          python scripts/qa_runner.py 2>&1 | tee .test-artifacts/qa-runner.log
       - name: Upload test evidence only
         if: always()
         uses: actions/upload-artifact@v4

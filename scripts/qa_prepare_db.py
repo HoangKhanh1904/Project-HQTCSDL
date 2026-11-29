@@ -38,6 +38,8 @@ SOURCE_FILES=[
     'database/procedures/sp_get_house_overview.sql',
     'database/procedures/sp_audit_zone_sensors.sql',
     'database/p7_view_trigger.sql',
+    'database/p8_retention.sql',
+    'database/p8_index_readings.sql',
 ]
 
 
