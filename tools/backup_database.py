@@ -43,6 +43,24 @@ def backup_path(container_backup_dir: str, database: str) -> str:
     return f"{container_backup_dir}/{database}_{stamp}.bak"
 
 
+def drain(cur):
+    """Doc het cac result set cua lenh BACKUP/RESTORE.
+
+    BACKUP/RESTORE (dac biet voi STATS) gui nhieu result set (thong bao
+    tien trinh). Neu khong doc het, pyodbc tra ve som va lenh SQL tiep theo
+    tren cung connection se huy lenh truoc khi no ghi xong file -> file .bak
+    khong duoc tao (du script van in "Backup xong."). Doc het de dam bao
+    lenh chay xong han truoc khi chay lenh tiep theo.
+    """
+    while True:
+        try:
+            cur.fetchall()
+        except Exception:
+            pass
+        if not cur.nextset():
+            break
+
+
 def filelist(conn, backup_file: str):
     cur = conn.execute(f"RESTORE FILELISTONLY FROM DISK = {sql_literal(backup_file)}")
     cols = [c[0] for c in cur.description]
@@ -78,12 +96,12 @@ def main() -> int:
     print(f"Backup {args.database} -> {bak}")
 
     with pyodbc.connect(conn_str, autocommit=True) as conn:
-        conn.execute(
+        drain(conn.execute(
             f"BACKUP DATABASE [{args.database}] TO DISK = {sql_literal(bak)}"
             " WITH INIT, COMPRESSION, STATS=10"
-        )
+        ))
         print("Backup xong.")
-        conn.execute(f"RESTORE VERIFYONLY FROM DISK = {sql_literal(bak)}")
+        drain(conn.execute(f"RESTORE VERIFYONLY FROM DISK = {sql_literal(bak)}"))
         print("RESTORE VERIFYONLY: OK (file backup hop le).")
 
         if args.restore_test:
@@ -98,10 +116,10 @@ def main() -> int:
                 moves.append(f"MOVE {sql_literal(logical)} TO {sql_literal(physical)}")
             move_sql = ", ".join(moves)
             print(f"Restore test vao {test_db} ...")
-            conn.execute(
+            drain(conn.execute(
                 f"RESTORE DATABASE [{test_db}] FROM DISK = {sql_literal(bak)}"
                 f" WITH {move_sql}, RECOVERY"
-            )
+            ))
             for table in ("dbo.Users", "dbo.SensorReadings", "dbo.Alerts"):
                 n = conn.execute(f"SELECT COUNT(*) FROM {test_db}.{table}").fetchone()[0]
                 print(f"  {test_db}.{table}: {n} dong")

@@ -957,7 +957,7 @@ def main():
     except Exception as e:
         print('PREFLIGHT FAIL:',type(e).__name__,e,file=sys.stderr)
         return 2
-    for number in range(1,34):
+    for number in range(1,35):
         name=f'QA{number:02d}'
         if number in MANUAL:
             summary['NOT TESTED']+=1
