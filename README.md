@@ -47,32 +47,91 @@ Hệ thống được tổ chức theo kiến trúc 3 tầng (3-Tier Architectur
 Project-HQTCSDL/
 ├── compose.yaml                      # Cấu hình Docker SQL Server
 ├── requirements.txt                  # Danh sách thư viện Python
+├── requirements-test.txt             # Thư viện cho kiểm thử
+├── pytest.ini                        # Cấu hình pytest
 ├── .env.example                      # Mẫu biến môi trường kết nối
+├── .env.application.example          # Mẫu biến môi trường cho ứng dụng
 ├── README.md                         # Tài liệu hướng dẫn dự án
+│
+├── .github/workflows/                # CI: chạy test tự động trên mỗi PR
+│   └── application.yml
 │
 ├── swiftletcare_backend/             # Ứng dụng Backend Flask
 │   ├── run.py                        # Điểm khởi chạy server
+│   ├── requirements.txt              # Thư viện của backend
+│   ├── env.example.backend           # Mẫu biến môi trường backend
 │   ├── app/
+│   │   ├── __init__.py               # Khởi tạo Flask app
 │   │   ├── db.py                     # Quản lý kết nối SQL Server (pyodbc)
 │   │   ├── auth.py                   # Xác thực & Phân quyền (ADMIN/STAFF)
+│   │   ├── repository.py             # Truy vấn dữ liệu
+│   │   ├── responses.py              # Chuẩn hóa response API
+│   │   ├── validation.py             # Kiểm tra dữ liệu đầu vào
+│   │   ├── notifications.py          # Thông báo trong app + gửi email SMTP (P3)
+│   │   ├── realtime.py               # Realtime SocketIO (P2)
 │   │   └── routes/                   # Các route API và trang web
-│   └── simulator/                    # Bộ mô phỏng sinh dữ liệu cảm biến
+│   │       ├── application.py        # Route nghiệp vụ chính
+│   │       ├── health.py             # Route kiểm tra trạng thái
+│   │       └── simulator.py          # Route mô phỏng
+│   ├── simulator/
+│   │   └── run.py                    # Bộ mô phỏng sinh dữ liệu cảm biến
+│   └── tests/                        # Unit test backend (86 test)
+│       ├── test_api.py
+│       ├── test_analytics.py         # Báo cáo tương quan (P4)
+│       ├── test_audit_cursor.py      # Kiểm toán CURSOR (P7)
+│       ├── test_house_scope.py       # Phân quyền theo nhà (P5)
+│       ├── test_notifications.py     # Thông báo email (P3)
+│       ├── test_realtime.py          # Realtime (P2)
+│       └── test_search.py            # Tìm kiếm + validation (P6)
 │
-├── templates/                        # Giao diện HTML (application.html)
-├── static/                           # Tài nguyên tĩnh (CSS, JavaScript)
+├── templates/                        # Giao diện HTML
+│   └── application.html              # Giao diện một trang (SPA)
+├── static/                           # Tài nguyên tĩnh
+│   ├── css/application.css
+│   └── js/application.js
 │
 ├── database/                         # Kịch bản SQL và Database Migration
 │   ├── create_tables.sql             # Tạo bảng và ràng buộc toàn vẹn
+│   ├── application_extension.sql     # Bảng mở rộng (CO2, ánh sáng...)
+│   ├── alter_table.sql               # Migration thay đổi bảng
 │   ├── seed_data.sql                 # Dữ liệu mẫu ban đầu
 │   ├── queries.sql                   # 30 câu truy vấn nghiệp vụ (Q01–Q30)
 │   ├── security.sql                  # Phân quyền vai trò người dùng
+│   ├── transaction.sql               # Kịch bản transaction (T01–T05)
+│   ├── runtime_migration.sql         # Migration lúc chạy
 │   ├── complete_database.py          # Script triển khai cơ sở dữ liệu
-│   ├── procedures/                   # Các Stored Procedure nghiệp vụ & Cursor
-│   └── isolation_demos/              # Kịch bản demo 5 hiện tượng tương tranh & Deadlock
+│   ├── verify_application.py         # Kiểm tra database sau triển khai
+│   ├── verify_sql.ps1                # Kiểm tra SQL bằng PowerShell
+│   ├── run_database_demo.py          # Chạy demo database
+│   ├── concurrency_tests.sql         # Test tương tranh
+│   ├── p7_view_trigger.sql           # VIEW + TRIGGER chặn xóa Alerts (P7)
+│   ├── procedures/                   # Stored Procedure nghiệp vụ (16 SP)
+│   │   ├── sp_audit_zone_sensors.sql # Kiểm toán CURSOR (P7)
+│   │   ├── sp_get_environment_yield_correlation.sql # Tương quan (P4)
+│   │   ├── sp_get_house_overview.sql # Tổng quan nhà (P5)
+│   │   └── ... (13 SP khác)
+│   ├── concurrency/                  # SP concurrency + test tương tranh
+│   └── isolation_demos/              # Demo 5 hiện tượng tương tranh & Deadlock
+│       ├── 01_dirty_read.sql … 04_lost_update.sql
+│       ├── 05_deadlock.sql           # Demo Deadlock (P7)
+│       └── setup.sql
+│
+├── scripts/                          # Bộ kiểm thử QA tự động
+│   ├── qa_prepare_db.py              # Chuẩn bị database QA
+│   ├── qa_runner.py                  # Chạy bộ QA (28 test, PASS=28)
+│   ├── qa_tests.sql                  # Test case QA bằng SQL
+│   └── analytics_qa.sql              # Function/CTE/Index cho analytics
+│
+├── tests/                            # Kiểm thử tích hợp
+│   ├── conftest.py
+│   ├── test_application_integration.py
+│   ├── test_browser.py
+│   └── test_database_regression.py
 │
 ├── tools/                            # Công cụ hỗ trợ
 │   ├── create_app_user.py            # Tạo và đổi mật khẩu người dùng
-│   └── demo_hqtcsdl.py               # Công cụ CLI demo nhanh
+│   ├── prepare_application_tests.py  # Chuẩn bị test ứng dụng
+│   └── seed_demo_readings.py         # Nạp dữ liệu demo
 │
 └── docs/                             # Tài liệu kỹ thuật, hướng dẫn & báo cáo
     ├── APPLICATION.md
@@ -257,18 +316,7 @@ Truy cập `http://127.0.0.1:5000`.
 - Tạo `INDEX` hỗ trợ tăng tốc các truy vấn thống kê lớn.
 - Băm mật khẩu người dùng trước khi lưu trữ, không lưu plaintext.
 
-## 10. Kế hoạch triển khai (6 tuần)
-
-| Tuần | Mục tiêu |
-| --- | --- |
-| 1 | Chốt yêu cầu, ERD, phân công, thiết lập GitHub và môi trường |
-| 2 | Tạo bảng/constraints/seed, kết nối Flask–SQL Server, giao diện khung |
-| 3 | CRUD nhà yến/khu vực/thiết bị, Stored Procedure cơ bản |
-| 4 | Dữ liệu môi trường mô phỏng, dashboard, lượt chim vào/ra |
-| 5 | Điều khiển mô phỏng, cảnh báo, View/Function/Trigger/Transaction, báo cáo |
-| 6 | Kiểm thử, tối ưu Index, hoàn thiện tài liệu và luyện demo |
-
-## 11. Checklist trước khi nộp
+## 10. Checklist trước khi nộp
 
 ### Database & T-SQL
 - [x] Lược đồ quan hệ bảng, ràng buộc PK, FK, UNIQUE, CHECK, DEFAULT.
@@ -285,17 +333,7 @@ Truy cập `http://127.0.0.1:5000`.
 - [x] Bộ kiểm thử tự động (Unit Test / Integration Test) hoàn thành.
 - [x] Không đưa mật khẩu, `.env`, `.venv` vào Git.
 
-## 12. Kịch bản demo gợi ý
-
-1. Đăng nhập hệ thống với tài khoản quản trị.
-2. Thao tác CRUD nhà yến, khu vực và thiết bị; minh họa các ràng buộc toàn vẹn.
-3. Xem trạng thái môi trường các khu vực được tính toán trên Dashboard.
-4. Cấu hình ngưỡng môi trường, minh họa tính năng chống xung đột cập nhật (OCC - `rowversion`).
-5. Thao tác xác nhận và giải quyết cảnh báo, minh họa Transaction và khóa dòng.
-6. Demo Stored Procedure kiểm toán vi khí hậu bằng Cursor (`/api/audit/cursor`).
-7. Demo hiện tượng Khóa chết (Deadlock) và giải pháp cấp khóa theo thứ tự trên SSMS.
-
-## 13. Lưu ý bảo mật và làm việc nhóm
+## 11. Lưu ý bảo mật và làm việc nhóm
 
 - Thêm `.env`, `.venv/`, `__pycache__/`, `*.pyc` và các file bí mật vào `.gitignore`.
 - Không chia sẻ tài khoản SQL Server có quyền quản trị cho mọi tác vụ của ứng dụng.
@@ -307,3 +345,52 @@ Truy cập `http://127.0.0.1:5000`.
 
 **Repository:** <https://github.com/HoangKhanh1904/Project-HQTCSDL>  
 **Trạng thái:** Đã hoàn thiện mã nguồn và kiểm thử.
+
+---
+
+## 12. Checklist nghiệm thu
+
+*Ngày kiểm tra: 29/11/2026 — nhánh update_application @ dfdd478 (12 commit trên main edcff74, tổng 61 commit). Đối chiếu code trên nhánh với README và docs/TEST-REPORT.md. Chi tiết đầy đủ: [HQTCSDL Checklist](https://docs.google.com/spreadsheets/d/1Wkusr5N_USIrA_AgHOkktAknMYhR-Iy96tguFZk-lUc/edit).*
+
+*Cách đánh giá: requirement đếm theo chức năng (hoàn thành đủ / một phần / chưa làm); thành viên chỉ tính commit thực sự có ích — loại merge, revert, commit tạo file 1 dòng, commit xóa thuần, commit tạo lại trùng lặp.*
+
+### 12.1. Requirement — nhóm hoàn thành 11/17 chức năng đầy đủ, 6/17 một phần, 0/17 chưa làm (trung bình 96,8%)
+
+| Mã | Requirement | % | Stage | Bằng chứng |
+| --- | --- | --- | --- | --- |
+| DB01 | Lược đồ + PK/FK/UNIQUE/CHECK/DEFAULT | 100% | PASSED | `database/create_tables.sql` (9 bảng) + `database/application_extension.sql` (3 bảng) |
+| DB02 | Stored Procedure + Transaction an toàn | 100% | PASSED | 13 SP + 3 SP concurrency + `database/transaction.sql` (T01–T05); lỗi audit mode-only đã sửa (P0, commit 9f9ebee) |
+| DB03 | SP dùng CURSOR + API `/api/audit/cursor` | 100% | PASSED | `database/procedures/sp_audit_zone_sensors.sql` + `GET /api/audit/cursor`; QA30 PASS, 7 unit test |
+| DB04 | 30 câu truy vấn Q01–Q30 | 100% | PASSED | `database/queries.sql` (đủ Q01–Q30, CTE, `ROW_NUMBER()`) |
+| DB05 | Demo 5 hiện tượng tương tranh + Deadlock | 90% | PARTIAL | `database/isolation_demos` đủ 5 file demo (01–04 + `05_deadlock.sql`); QA32 PASS; demo tay 2 session (QA33) chưa chạy |
+| DB06 | Phân quyền SwiftletAdmin / SwiftletStaff | 100% | PASSED | `database/security.sql` (+ role SwiftletIngest); GRANT/DENY gồm SP mới P5/P7 |
+| DB07 | Function / CTE / Index / Window Function | 100% | PASSED | `scripts/analytics_qa.sql` (2 function, CTE, `DENSE_RANK`), 4 index QA23 PASS; VIEW `vw_ZoneLatestReading` + TRIGGER `trg_Alerts_BlockDelete` đã xác minh (QA31 PASS) |
+| APP01 | Flask + pyodbc kết nối SQL Server | 100% | PASSED | `swiftletcare_backend/app/db.py`; lỗi kết nối DB trả 503 |
+| APP02 | CRUD + Dashboard + Điều khiển | 95% | PARTIAL | `swiftletcare_backend/app/routes/application.py`, `templates/application.html`; multi-house (P5) + tìm kiếm (P6); kiểm tay UI chưa xác nhận |
+| APP03 | Ngưỡng + OCC rowversion | 95% | PARTIAL | `sp_UpdateEnvironmentThreshold`, xung đột trả 409 |
+| APP04 | Cảnh báo ACK / RESOLVE / REOPEN | 100% | PASSED | `sp_AcknowledgeAlert`, `sp_ResolveAlert`, `sp_ReopenAlert`, `sp_TransitionAlert` |
+| APP05 | Chim IN/OUT + Sự kiện mô phỏng | 100% | PASSED | `sp_BirdMovements`, `sp_SimulatedSystemEvents` |
+| APP06 | Xử lý lỗi đầu vào | 90% | PARTIAL | `swiftletcare_backend/app/validation.py`; lỗi 400/409/503, không lộ traceback; validation P6 |
+| QA01 | Bộ kiểm thử tự động | 100% | PASSED | 86 unit test OK; QA `scripts/qa_runner.py` TOTAL PASS=28 FAIL=0 NOT TESTED=5 (29/11/2026) |
+| QA02 | Seed data + dữ liệu mô phỏng | 90% | PARTIAL | `database/seed_data.sql`, simulator (11 scenario) |
+| QA03 | Không đưa .env / .venv / mật khẩu vào Git | 100% | PASSED | Chỉ có `.env.example`; kiểm tra trên GitHub 29/11: không có file nhạy cảm được track |
+| QA04 | Tài liệu + README + kịch bản demo | 85% | PARTIAL | `README.md`, `docs/APPLICATION.md`, `docs/TEST-REPORT.md` (bản 08/11, chưa cập nhật kết quả P1–P7 — chờ P8); checklist §10 đã đúng sau P7 (CURSOR, Deadlock); mục Kịch bản demo (§12 cũ) đã bỏ |
+
+- Hoàn thành đầy đủ (100%): 11 chức năng — DB01, DB02, DB03, DB04, DB06, DB07, APP01, APP04, APP05, QA01, QA03.
+- Hoàn thành một phần (85–95%): 6 chức năng — DB05, APP02, APP03, APP06, QA02, QA04.
+- Chưa làm (0%): 0 chức năng.
+
+### 12.2. Phân công — theo mức độ hoàn thành nhiệm vụ được giao
+
+| Thành viên | Nhiệm vụ | % | Stage | Bằng chứng |
+| --- | --- | --- | --- | --- |
+| TV1 — Nguyễn Hoàng Khánh (@HoangKhanh1904) | Database Lead (DB01–DB07) | 95% | PARTIAL | 22 commit hữu ích (+20.894/−632); database hoàn chỉnh, hệ thống SwiftletCare (2385fb0); chỉ còn demo tay QA33 |
+| TV2 — Hưng Thịnh (@DariusFoxHighTech) | Backend Lead (Flask) | 60% | FAIL | 5 commit hữu ích (+820/−820, net 0); toàn bộ backend đã tự xóa (4a7dc11), TV1 viết lại ở 2385fb0 |
+| TV3 — Trần An (@antrn789) | Frontend Lead | 80% | PARTIAL | 1 commit hữu ích (+1.628/−0); frontend đã làm xong (6 file, a369d5c), TV1 lấy code viết tiếp thành SPA (693846d) |
+| TV4 — Thanh Nhân (@nhanzza) | Analytics & QA | 60% | PARTIAL | 4 commit hữu ích (+5.491/−2.325); bộ QA + analytics còn (PR #12, cbb3a38); QA đã chạy 29/11: PASS=28 FAIL=0 |
+
+- Hoàn thành đầy đủ (100%): không có thành viên nào.
+- Hoàn thành một phần: TV1 (95%), TV3 (80%), TV4 (60%).
+- Chưa hoàn thành (0%): TV2.
+
+*% tính theo mức độ hoàn thành nhiệm vụ được giao (nhiệm vụ còn hoàn thành trong app hiện tại). TV1 95% (đủ 7 yêu cầu DB, chỉ còn demo tay QA33); TV2 0% (backend đã tự xóa, TV1 viết lại); TV3 80% (frontend đã làm xong, TV1 lấy code viết tiếp thành SPA — việc viết lại là quyết định kiến trúc của TV1, không phải lỗi của TV3); TV4 60% (bộ QA + analytics còn, nhưng QA02/QA04 chủ yếu TV1 làm, CI chưa xong). Phần TV1 làm thêm (P1–P7, viết lại backend/frontend, mở rộng QA) không tính cho ai, kể cả TV1.*
