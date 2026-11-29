@@ -744,9 +744,57 @@ def event_status(event_id):
     )
 
 
+def control_history():
+    device_id = query_id("device_id")
+    if device_id is not None:
+        require_device_access(device_id)
+    command = request.args.get("command")
+    if command is not None and command not in ("TURN_ON", "TURN_OFF"):
+        raise ApiError(400, "INVALID_INPUT", "command không hợp lệ.")
+    start, end = period()
+    page_no = query_id("page") or 1
+    size = limit()
+    conditions = []
+    params = []
+    if device_id is not None:
+        conditions.append("DeviceId=?")
+        params.append(device_id)
+    if session.get("role") == "STAFF":
+        conditions.append(
+            "DeviceId IN (SELECT DeviceId FROM dbo.Devices WHERE ZoneId IN (SELECT ZoneId FROM dbo.Zones WHERE HouseId IN (SELECT HouseId FROM dbo.SwiftletHouses WHERE ManagerId=?)))"
+        )
+        params.append(g.user["UserID"])
+    if command is not None:
+        conditions.append("Command=?")
+        params.append(command)
+    if start is not None:
+        conditions.append("ExecuteAt>=?")
+        params.append(start)
+    if end is not None:
+        conditions.append("ExecuteAt<?")
+        params.append(end)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    cols = "ControlLogId,DeviceId,UserId,Command,Result,ControlMode,ExecutionKind,ExecuteAt"
+    # Múi giờ hiển thị: không lọc theo ngày thì dùng giờ địa phương (+07:00) như
+    # trang controls; có lọc from/to thì from/to đã đổi sang UTC (DB_TIMEZONE)
+    # nên ExecuteAt cũng trả theo UTC (+00:00) cho khớp khung lọc.
+    display_tz = None if start is not None else "Asia/Ho_Chi_Minh"
+    records = db.query(
+        f"SELECT {cols} FROM dbo.ControlLogs{where} ORDER BY ExecuteAt DESC, ControlLogId DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        params + [(page_no - 1) * size, size],
+        timezone=display_tz,
+    )
+    total = db.query(f"SELECT COUNT_BIG(*) AS N FROM dbo.ControlLogs{where}", params)[0][
+        "N"
+    ]
+    return ok({"items": records, "total": total, "page": page_no, "limit": size})
+
+
 @bp.get("/api/controls")
 @login_required
 def controls():
+    if request.args.get("view") == "history":
+        return control_history()
     term = search_term()
     sql = "SELECT d.DeviceId,d.DeviceName,d.ZoneId,d.DeviceType,s.ControlMode,s.IsOn,s.UpdatedAt FROM dbo.Devices d LEFT JOIN dbo.DeviceControlSettings s ON s.DeviceId=d.DeviceId WHERE d.DeviceType<>'SENSOR'"
     params = []
