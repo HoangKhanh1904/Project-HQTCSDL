@@ -47,8 +47,18 @@ jobs:
         # publish QA_CONN_STR for the next steps (password is never echoed).
         run: |
           python - <<'EOF'
-          import json, os, pyodbc
-          with open('.test-env.json', encoding='utf-8') as f:
+          import json, os, pyodbc, tempfile
+          from pathlib import Path
+          # prepare_application_tests.py writes the config to the temp dir
+          # (SWIFTLET_TEST_CONFIG, else <tempdir>/swiftletcare-test-env.json),
+          # not to the repo root — read it from the same place.
+          config_path = Path(
+              os.environ.get(
+                  "SWIFTLET_TEST_CONFIG",
+                  Path(tempfile.gettempdir()) / "swiftletcare-test-env.json",
+              )
+          )
+          with open(config_path, encoding='utf-8') as f:
               sa_password = json.load(f)['sa_password']
           master = (
               'DRIVER={ODBC Driver 18 for SQL Server};'
