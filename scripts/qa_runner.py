@@ -838,10 +838,11 @@ def test_32(c):
 
     def ensure_no_open_tran(cur):
         # sp_Fixture yeu cau @@TRANCOUNT=0 (guard THROW 52603). Tren CI
-        # (ODBC Driver 18) mot statement truoc do co the de lai giao tac
-        # mo (vd. result set chua doc het); rollback de dam bao trang
-        # thai sach truoc khi goi fixture.
-        run_noresult(cur, "IF @@TRANCOUNT > 0 ROLLBACK;")
+        # (ODBC Driver 18) viec deploy setup.sql/05_deadlock.sql de lai
+        # DDL trong mot giao tac chua commit (@@TRANCOUNT>0) — COMMIT de
+        # hoan tat viec deploy va dua @@TRANCOUNT ve 0. Dung ROLLBACK se
+        # huy luon DDL vua deploy (sp_Fixture bien mat, loi 2812).
+        run_noresult(cur, "WHILE @@TRANCOUNT > 0 COMMIT;")
 
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
     try:
