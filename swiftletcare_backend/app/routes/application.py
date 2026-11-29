@@ -47,7 +47,7 @@ def limit():
 
 
 def search_term():
-    term = request.args.get("q")
+    term = request.args.get("q") or request.args.get("search")
     if term is None:
         return None
     term = term.strip()
