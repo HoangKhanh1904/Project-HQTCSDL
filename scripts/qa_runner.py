@@ -836,6 +836,13 @@ def test_32(c):
             if not cur.nextset():
                 break
 
+    def ensure_no_open_tran(cur):
+        # sp_Fixture yeu cau @@TRANCOUNT=0 (guard THROW 52603). Tren CI
+        # (ODBC Driver 18) mot statement truoc do co the de lai giao tac
+        # mo (vd. result set chua doc het); rollback de dam bao trang
+        # thai sach truoc khi goi fixture.
+        run_noresult(cur, "IF @@TRANCOUNT > 0 ROLLBACK;")
+
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
     try:
         cur2 = conn2.cursor()
@@ -852,6 +859,7 @@ def test_32(c):
                         if not cur2.nextset():
                             break
         tag = 'qa_dl_' + uuid.uuid4().hex[:16]
+        ensure_no_open_tran(cur2)
         run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='RESET'", tag)
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
         require(r1['Result'] == 'T1_SUCCESS',
@@ -859,6 +867,7 @@ def test_32(c):
         r2 = one(cur2, "EXEC sc_isolation.sp_deadlock_T2 @RunTag=?,@Fix=1", tag)
         require(r2['Result'] == 'T2_SUCCESS',
                 'QA32 deadlock T2 solo @Fix=1 must succeed: ' + str(r2))
+        ensure_no_open_tran(cur2)
         run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='CLEANUP'", tag)
     finally:
         try:
