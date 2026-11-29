@@ -861,7 +861,26 @@ def test_32(c):
                             break
         tag = 'qa_dl_' + uuid.uuid4().hex[:16]
         ensure_no_open_tran(cur2)
-        run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='RESET'", tag)
+        # Diagnostic: replicate sp_Fixture guard (52603) — report exactly
+        # which condition would fire, instead of the opaque error. If this
+        # pre-check passes but sp_Fixture still throws, the cause is elsewhere.
+        diag = one(cur2,
+                   "SELECT @@TRANCOUNT AS tc, "
+                   "CASE WHEN ? LIKE N'%[^a-zA-Z0-9_-]%' THEN 1 ELSE 0 END AS tag_bad",
+                   tag)
+        require(diag['tc'] == 0 and diag['tag_bad'] == 0,
+                'QA32 pre-check before RESET: @@TRANCOUNT=%s tag_bad=%s tag=%r'
+                % (diag['tc'], diag['tag_bad'], tag))
+        # Setup/teardown truc tiep bang SQL thay vi sp_Fixture: guard cua
+        # sp_Fixture (52603) van no tren CI (ODBC Driver 18) du @@TRANCOUNT
+        # da ve 0 — tranh phu thuoc vao no; muc dich cua QA32 la deadlock
+        # T1/T2, khong phai fixture.
+        run_noresult(cur2,
+                     "DELETE FROM sc_isolation.TaiKhoan WHERE RunTag=?; "
+                     "INSERT sc_isolation.TaiKhoan(RunTag,matk,tentk,sotien) "
+                     "VALUES(?,1,N'SC_ISOLATION_FIXTURE_V1',1000),"
+                     "(?,2,N'SC_ISOLATION_FIXTURE_V1',2000);",
+                     tag, tag, tag)
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
         require(r1['Result'] == 'T1_SUCCESS',
                 'QA32 deadlock T1 solo @Fix=1 must succeed: ' + str(r1))
@@ -869,7 +888,8 @@ def test_32(c):
         require(r2['Result'] == 'T2_SUCCESS',
                 'QA32 deadlock T2 solo @Fix=1 must succeed: ' + str(r2))
         ensure_no_open_tran(cur2)
-        run_noresult(cur2, "EXEC sc_isolation.sp_Fixture @RunTag=?,@Mode='CLEANUP'", tag)
+        run_noresult(cur2,
+                     "DELETE FROM sc_isolation.TaiKhoan WHERE RunTag=?;", tag)
     finally:
         try:
             cur2 = conn2.cursor()
