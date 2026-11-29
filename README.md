@@ -385,7 +385,7 @@ Truy cập `http://127.0.0.1:5000`.
 | Thành viên | Nhiệm vụ | % | Stage | Bằng chứng |
 | --- | --- | --- | --- | --- |
 | TV1 — Nguyễn Hoàng Khánh (@HoangKhanh1904) | Database Lead (DB01–DB07) | 95% | PARTIAL | 22 commit hữu ích (+20.894/−632); database hoàn chỉnh, hệ thống SwiftletCare (2385fb0); chỉ còn demo tay QA33 |
-| TV2 — Hưng Thịnh (@DariusFoxHighTech) | Backend Lead (Flask) | 0% | FAIL | 5 commit hữu ích (+820/−820, net 0); toàn bộ backend đã tự xóa (4a7dc11), TV1 viết lại ở 2385fb0 |
+| TV2 — Hưng Thịnh (@DariusFoxHighTech) | Backend Lead (Flask) | 60% | FAIL | 5 commit hữu ích (+820/−820, net 0); toàn bộ backend đã tự xóa (4a7dc11), TV1 viết lại ở 2385fb0 |
 | TV3 — Trần An (@antrn789) | Frontend Lead | 80% | PARTIAL | 1 commit hữu ích (+1.628/−0); frontend đã làm xong (6 file, a369d5c), TV1 lấy code viết tiếp thành SPA (693846d) |
 | TV4 — Thanh Nhân (@nhanzza) | Analytics & QA | 60% | PARTIAL | 4 commit hữu ích (+5.491/−2.325); bộ QA + analytics còn (PR #12, cbb3a38); QA đã chạy 29/11: PASS=28 FAIL=0 |
 
