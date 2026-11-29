@@ -880,7 +880,11 @@ def test_32(c):
                      "VALUES(?,1,N'SC_ISOLATION_FIXTURE_V1',1000),"
                      "(?,2,N'SC_ISOLATION_FIXTURE_V1',2000);",
                      tag, tag, tag)
-        # Dam bao khong con giao tac mo truoc khi chay T1/T2.
+        # Dam bao khong con giao tac mo truoc khi chay T1/T2. COMMIT ngay
+        # truoc pre-check (khong phai chi sau deploy): fixture reset
+        # DELETE+INSERT cung mo giao tac neu autocommit khong tac dung
+        # (ODBC Driver 18), va giao tac do con mo toi luc pre-check.
+        run_noresult(cur2, "WHILE @@TRANCOUNT > 0 COMMIT;")
         tc = scalar(cur2, "SELECT @@TRANCOUNT")
         require(tc == 0, 'QA32 pre-check: @@TRANCOUNT=%s (must be 0)' % (tc,))
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
