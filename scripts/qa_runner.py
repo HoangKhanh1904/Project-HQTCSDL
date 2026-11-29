@@ -844,6 +844,10 @@ def test_32(c):
     conn2 = pyodbc.connect(os.getenv('QA_CONN_STR'), autocommit=True, timeout=20)
     try:
         cur2 = conn2.cursor()
+        # Tren CI (ODBC Driver 18/Linux) IMPLICIT_TRANSACTIONS co the bat,
+        # khien moi SELECT tu mo giao tac — pre-check SELECT @@TRANCOUNT
+        # tu lam @@TRANCOUNT=1. Tat no ngay khi mo connection.
+        run_noresult(cur2, "SET IMPLICIT_TRANSACTIONS OFF;")
         for name in ('database/isolation_demos/setup.sql',
                      'database/isolation_demos/05_deadlock.sql'):
             text2 = (root / name).read_text(encoding='utf-8-sig')
@@ -884,7 +888,14 @@ def test_32(c):
         # truoc pre-check (khong phai chi sau deploy): fixture reset
         # DELETE+INSERT cung mo giao tac neu autocommit khong tac dung
         # (ODBC Driver 18), va giao tac do con mo toi luc pre-check.
+        # Commit bang ca pyodbc conn.commit() (cap ODBC) lan SQL COMMIT,
+        # vi chi SQL COMMIT khong du tren Driver 18/Linux.
+        try:
+            conn2.commit()
+        except Exception:
+            pass
         run_noresult(cur2, "WHILE @@TRANCOUNT > 0 COMMIT;")
+        run_noresult(cur2, "SET IMPLICIT_TRANSACTIONS OFF;")
         tc = scalar(cur2, "SELECT @@TRANCOUNT")
         require(tc == 0, 'QA32 pre-check: @@TRANCOUNT=%s (must be 0)' % (tc,))
         r1 = one(cur2, "EXEC sc_isolation.sp_deadlock_T1 @RunTag=?,@Fix=1", tag)
